@@ -12,4 +12,6 @@ No se sigue al proyecto original. Cambios:
 
 - Mensajes que no han llegado al servidor: se pueden consultar y borrar.
 
+- Reenvío: si el primer intento falló antes de cifrar, el mensaje se cifra con su tipo. El original usaba `m.room.encrypted` y nadie podía leerlo. Además, un mensaje escrito antes de que la sala se cifrara no se reenvía en claro.
+
 - Ediciones: incluyen el texto alternativo que pide la especificación de Matrix.

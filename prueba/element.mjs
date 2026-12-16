@@ -70,6 +70,10 @@ const ordenes = {
     await hasta("unión", () => c.getRoom(room_id)?.getMember(invitar)?.membership === "join");
     return { sala: room_id };
   },
+  async cifrarSala({ usuario, sala }) {
+    await clientes[usuario].sendStateEvent(sala, EventType.RoomEncryption, { algorithm: "m.megolm.v1.aes-sha2" }, "");
+    return {};
+  },
   async enviar({ usuario, sala, textos }) {
     for (const body of textos) await clientes[usuario].sendEvent(sala, EventType.RoomMessage, { msgtype: MsgType.Text, body });
     return {};
@@ -89,7 +93,7 @@ const ordenes = {
     const e = await hasta(`mensaje en ${usuario}`, () =>
       c.getRoom(sala)?.getLiveTimeline().getEvents().find((x) => x.getContent()?.body === texto));
     const info = e.isEncrypted() ? await c.getCrypto().getEncryptionInfoForEvent(e) : null;
-    return { cifrado: e.isEncrypted(), escudo: info ? info.shieldColour : -1 };
+    return { tipo: e.getType(), cifrado: e.isEncrypted(), escudo: info ? info.shieldColour : -1 };
   },
   // Espera a que "lector" haya confirmado la lectura del mensaje.
   async leidoPor({ usuario, lector, sala, texto }) {

@@ -430,6 +430,8 @@ func traducir(err error) error {
 		return errors.New("demasiados intentos: espera un momento")
 	case sesionRevocada(err):
 		return errors.New("la sesión ya no es válida")
+	case errors.Is(err, hicli.ErrRoomNowEncrypted):
+		return errors.New("la sala se ha cifrado después de escribirlo: descártalo y escríbelo de nuevo")
 	case errors.Is(err, hicli.ErrOutdatedServer):
 		return errors.New("el servidor es demasiado antiguo")
 	case errors.As(err, &red), errors.Is(err, context.DeadlineExceeded), errors.Is(err, hicli.ErrFailedToCheckServerVersions):

@@ -1,5 +1,11 @@
 # Cambios
 
+## 0.1.1
+
+- Corregido: al reintentar un mensaje escrito sin conexión en una sala cifrada, la app podía darlo por enviado sin que nadie lo pudiera leer.
+
+- Un mensaje pendiente escrito antes de que la sala se cifrara ya no se envía sin cifrar al reintentarlo.
+
 ## 0.1.0
 
 - Ventana nueva: lista de salas con el último mensaje y conversación centrada, con burbujas agrupadas por persona. Tema claro y oscuro según el sistema.

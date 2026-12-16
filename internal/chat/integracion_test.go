@@ -62,6 +62,7 @@ type respuesta struct {
 	Usuario      string
 	Recuperacion string
 	Sala         id.RoomID
+	Tipo         string
 	Cifrado      bool
 	Escudo       int
 	Verificado   bool
@@ -105,6 +106,10 @@ func (e *element) orden(nombre string, args map[string]any) respuesta {
 	var r respuesta
 	if err = json.Unmarshal(linea, &r); err != nil || !r.OK {
 		e.t.Fatalf("%s: %v %s", nombre, err, linea)
+	}
+	// Con otro tipo, Element lo recibe y lo descifra, pero no lo muestra.
+	if nombre == "recibir" && r.Tipo != "m.room.message" {
+		e.t.Errorf("%v recibe %q con tipo %s", args["usuario"], args["texto"], r.Tipo)
 	}
 	return r
 }
@@ -275,6 +280,53 @@ func TestContraElement(t *testing.T) {
 	esperar(t, "contador a cero", noLeidos(0))
 	el.orden("leidoPor", map[string]any{"usuario": "bea", "lector": ana.Usuario, "sala": sala, "texto": "Sin leer 2"})
 
+	// Sin red, espera a que el mensaje quede como no enviado.
+	sinRed := func(sala id.RoomID, textos ...string) {
+		t.Helper()
+		h, _ := c.backend()
+		buena, reintentos := h.Client.HomeserverURL, h.Client.DefaultHTTPRetries
+		h.Client.HomeserverURL = &url.URL{Scheme: "https", Host: "localhost:1"}
+		h.Client.DefaultHTTPRetries = 0
+		for _, s := range textos {
+			if _, err := c.Enviar(ctx, sala, s); err != nil {
+				t.Fatal(err)
+			}
+			esperar(t, "envío fallido", func() bool {
+				m := contiene(todos(t, c, sala), s)
+				return m != nil && m.Estado == "error"
+			})
+		}
+		h.Client.HomeserverURL, h.Client.DefaultHTTPRetries = buena, reintentos
+	}
+	// Reintentar: tienen que leerlo las otras dos sesiones, no basta con que la
+	// nuestra lo dé por enviado.
+	reintentar := func(sala id.RoomID, texto string, cifrado bool) {
+		t.Helper()
+		m := contiene(todos(t, c, sala), texto)
+		if m == nil || m.Estado != "error" {
+			t.Fatalf("mensaje sin enviar: %+v", m)
+		}
+		if err := c.Reintentar(ctx, m.Txn); err != nil {
+			t.Fatal(err)
+		}
+		esperar(t, "reenvío confirmado", func() bool {
+			v := contiene(todos(t, c, sala), texto)
+			return v != nil && v.Estado == "enviado"
+		})
+		for _, u := range []string{"ana", "bea"} {
+			if r := el.orden("recibir", map[string]any{"usuario": u, "sala": sala, "texto": texto}); r.Cifrado != cifrado {
+				t.Errorf("reenvío cifrado=%v", r.Cifrado)
+			}
+		}
+	}
+	// Primer envío en una sala cifrada y sin red: falla antes de cifrar, porque
+	// todavía no se ha podido repartir la clave de sala.
+	sinRed(sala, "Sin red y sin clave de sala")
+	reintentar(sala, "Sin red y sin clave de sala", true)
+	// Con la clave ya repartida falla después de cifrar.
+	sinRed(sala, "Sin red y con clave de sala")
+	reintentar(sala, "Sin red y con clave de sala", true)
+
 	// Enviar: lo leen nuestra otra sesión y la otra persona, y va cifrado.
 	enviar := func(sala id.RoomID, texto string) respuesta {
 		t.Helper()
@@ -311,20 +363,8 @@ func TestContraElement(t *testing.T) {
 	esperar(t, "mensaje de bea", func() bool { return contiene(todos(t, c, sala), "Respuesta de bea") != nil })
 
 	// Sin red: los mensajes quedan sin enviar y siguen ahí al volver a abrir.
-	h, _ := c.backend()
-	buena := h.Client.HomeserverURL
-	h.Client.HomeserverURL = &url.URL{Scheme: "https", Host: "localhost:1"}
-	h.Client.DefaultHTTPRetries = 0
-	for _, s := range []string{"Se queda", "Se descarta"} {
-		if _, err := c.Enviar(ctx, abierta, s); err != nil {
-			t.Fatal(err)
-		}
-		esperar(t, "envío fallido", func() bool {
-			m := contiene(todos(t, c, abierta), s)
-			return m != nil && m.Estado == "error"
-		})
-	}
-	h.Client.HomeserverURL = buena
+	sinRed(abierta, "Se queda", "Se descarta")
+	sinRed(sala, "Se queda cifrado")
 
 	// Cerrar y volver a abrir: la sesión sigue y llega lo enviado entre tanto.
 	c.Stop()
@@ -343,22 +383,29 @@ func TestContraElement(t *testing.T) {
 	if err := c.Descartar(ctx, m.Txn); err != nil || contiene(todos(t, c, abierta), "Se descarta") != nil {
 		t.Error("no se descartó:", err)
 	}
+	reintentar(sala, "Se queda cifrado", true)
+	reintentar(abierta, "Se queda", false)
 	m = contiene(todos(t, c, abierta), "Se queda")
-	if m == nil || m.Estado != "error" {
-		t.Fatalf("mensaje sin enviar tras reabrir: %+v", m)
-	}
-	if err := c.Reintentar(ctx, m.Txn); err != nil {
-		t.Fatal(err)
-	}
-	el.orden("recibir", map[string]any{"usuario": "bea", "sala": abierta, "texto": "Se queda"})
-	esperar(t, "reenvío confirmado", func() bool {
-		v := contiene(todos(t, c, abierta), "Se queda")
-		return v != nil && v.Estado == "enviado"
-	})
 	// Un mensaje enviado no se puede descartar.
 	if err := c.Descartar(ctx, m.Txn); err != nil || contiene(todos(t, c, abierta), "Se queda") == nil {
 		t.Error("descartó un mensaje enviado:", err)
 	}
+
+	// Lo escrito antes de cifrar la sala no sale después en claro.
+	sinRed(abierta, "Escrito en claro")
+	el.orden("cifrarSala", map[string]any{"usuario": "ana", "sala": abierta})
+	esperar(t, "sala cifrada", func() bool {
+		salas, _ = c.Salas(ctx)
+		return !slices.ContainsFunc(salas, func(s Sala) bool { return !s.Cifrada })
+	})
+	m = contiene(todos(t, c, abierta), "Escrito en claro")
+	if err := c.Reintentar(ctx, m.Txn); err == nil || !strings.Contains(err.Error(), "se ha cifrado") {
+		t.Error("reenvío en claro en una sala cifrada:", err)
+	}
+	if m = contiene(todos(t, c, abierta), "Escrito en claro"); m == nil || m.Estado != "error" {
+		t.Errorf("el mensaje no se conserva: %+v", m)
+	}
+	enviar(abierta, "Ahora cifrado")
 
 	informe := log.Report("prueba", c.Diagnostico(ctx))
 	t.Log("\n" + informe)
@@ -368,7 +415,7 @@ func TestContraElement(t *testing.T) {
 		}
 	}
 	// Textos largos: tres o cuatro letras salen por azar en un megabyte cifrado.
-	h, _ = c.backend()
+	h, _ := c.backend()
 	sinClaro(t, dir, "Mensaje antiguo", "Bea García", "\x89PNG\r\n\x1a\n", ana.Usuario, servidor, h.Account.AccessToken)
 
 	if err := c.Logout(ctx); err != nil {

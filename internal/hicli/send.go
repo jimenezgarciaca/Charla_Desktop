@@ -127,6 +127,9 @@ func (h *HiClient) SetState(
 	return resp.EventID, nil
 }
 
+// ErrRoomNowEncrypted indica que el mensaje pendiente es anterior al cifrado de la sala.
+var ErrRoomNowEncrypted = errors.New("room was encrypted after the message was written")
+
 func (h *HiClient) Resend(ctx context.Context, txnID string) (*database.Event, error) {
 	dbEvt, err := h.DB.Event.GetByTransactionID(ctx, txnID)
 	if err != nil {
@@ -142,8 +145,12 @@ func (h *HiClient) Resend(ctx context.Context, txnID string) (*database.Event, e
 	} else if room == nil {
 		return nil, fmt.Errorf("unknown room")
 	}
+	if room.EncryptionEvent != nil && dbEvt.Decrypted == nil && dbEvt.Type != event.EventReaction.Type {
+		// Se escribió antes de que la sala se cifrara: reenviarlo lo mandaría en claro.
+		return nil, ErrRoomNowEncrypted
+	}
 	dbEvt.SendError = ""
-	go h.actuallySend(context.WithoutCancel(ctx), room, dbEvt, event.Type{Type: dbEvt.Type, Class: event.MessageEventType})
+	go h.actuallySend(context.WithoutCancel(ctx), room, dbEvt)
 	return dbEvt, nil
 }
 
@@ -212,7 +219,7 @@ func (h *HiClient) send(
 	if antes != nil {
 		antes(txnID)
 	}
-	go h.actuallySend(ctx, room, dbEvt, evtType)
+	go h.actuallySend(ctx, room, dbEvt)
 	return dbEvt, nil
 }
 
@@ -231,7 +238,6 @@ func (h *HiClient) actuallySend(
 	ctx context.Context,
 	room *database.Room,
 	dbEvt *database.Event,
-	evtType event.Type,
 ) {
 	l := h.getSendLock(room.ID)
 	l.Lock()
@@ -253,13 +259,14 @@ func (h *HiClient) actuallySend(
 	var sendContent json.RawMessage
 	if dbEvt.Decrypted != nil && len(dbEvt.Content) <= 2 {
 		var encryptedContent *event.EncryptedEventContent
-		encryptedContent, err = h.Encrypt(ctx, room, evtType, dbEvt.Decrypted)
+		// El tipo que se cifra es el del mensaje original. El de fuera ya es
+		// m.room.encrypted, y con él los demás clientes no muestran el mensaje.
+		encryptedContent, err = h.Encrypt(ctx, room, event.Type{Type: dbEvt.DecryptedType, Class: event.MessageEventType}, dbEvt.Decrypted)
 		if err != nil {
 			dbEvt.SendError = fmt.Sprintf("failed to encrypt: %v", err)
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to encrypt event")
 			return
 		}
-		evtType = event.EventEncrypted
 		dbEvt.MegolmSessionID = encryptedContent.SessionID
 		dbEvt.Content, err = json.Marshal(encryptedContent)
 		if err != nil {
@@ -282,6 +289,7 @@ func (h *HiClient) actuallySend(
 		TransactionID: dbEvt.TransactionID,
 		DontEncrypt:   true,
 	}
+	evtType := event.Type{Type: dbEvt.Type, Class: event.MessageEventType}
 	resp, err = h.Client.SendMessageEvent(ctx, room.ID, evtType, sendContent, req)
 	if err != nil {
 		dbEvt.SendError = err.Error()
