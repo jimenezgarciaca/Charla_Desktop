@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"strings"
 	"time"
@@ -24,6 +25,9 @@ const maxTexto = 40_000
 type Sala struct {
 	ID       id.RoomID `json:"id"`
 	Nombre   string    `json:"nombre"`
+	Avatar   string    `json:"avatar"` // dirección local de la foto, o vacío
+	Color    int       `json:"color"`  // color de la inicial si no hay foto
+	Miembros int       `json:"miembros"`
 	Cifrada  bool      `json:"cifrada"`
 	NoLeidos int       `json:"noLeidos"`
 	Hora     int64     `json:"hora"`
@@ -36,6 +40,9 @@ type Mensaje struct {
 	Fila    int64      `json:"fila"` // posición en el historial; 0 si aún no ha vuelto del servidor
 	Txn     string     `json:"txn"`
 	Autor   string     `json:"autor"`
+	AutorID id.UserID  `json:"autorID"`
+	Avatar  string     `json:"avatar"`
+	Color   int        `json:"color"`
 	Propio  bool       `json:"propio"`
 	Hora    int64      `json:"hora"`
 	Texto   string     `json:"texto"`
@@ -70,6 +77,7 @@ func (c *Client) Salas(ctx context.Context) ([]Sala, error) {
 		return nil, errors.New("no se puede leer la lista de salas")
 	}
 	salas := make([]Sala, 0, len(filas))
+	ctx = h.Log.WithContext(ctx)
 	for _, r := range filas {
 		if r.GetType() == event.RoomTypeSpace || r.Tombstone != nil {
 			continue
@@ -80,6 +88,11 @@ func (c *Client) Salas(ctx context.Context) ([]Sala, error) {
 			Cifrada:  r.EncryptionEvent != nil,
 			NoLeidos: r.UnreadMessages,
 			Hora:     r.SortingTimestamp.UnixMilli(),
+			Avatar:   direccionAvatar(r.Avatar),
+			Color:    indiceColor(r.ID.String()),
+		}
+		if r.LazyLoadSummary != nil && r.LazyLoadSummary.JoinedMemberCount != nil {
+			s.Miembros = *r.LazyLoadSummary.JoinedMemberCount
 		}
 		if r.Name != nil && *r.Name != "" {
 			s.Nombre = *r.Name
@@ -90,6 +103,12 @@ func (c *Client) Salas(ctx context.Context) ([]Sala, error) {
 					evt.LastEditRef, _ = h.DB.Event.GetByRowID(ctx, evt.LastEditRowID)
 				}
 				s.Vista, _ = texto(evt)
+				directa := r.DMUserID != nil && *r.DMUserID != ""
+				if evt.Sender == h.Account.UserID {
+					s.Vista = "Tú: " + s.Vista
+				} else if !directa {
+					s.Vista = autor(ctx, h, r.ID, evt.Sender, map[id.UserID]persona{}).nombre + ": " + s.Vista
+				}
 			}
 		}
 		salas = append(salas, s)
@@ -139,7 +158,7 @@ func (c *Client) pagina(ctx context.Context, sala id.RoomID, antes int64, limite
 		}
 	}
 	p := &Pagina{Mensajes: make([]Mensaje, 0, len(resp.Events)), Siguiente: antes, HayMas: resp.HasMore}
-	autores := map[id.UserID]string{}
+	autores := map[id.UserID]persona{}
 	for i := len(resp.Events) - 1; i >= 0; i-- {
 		e := resp.Events[i]
 		if fila := int64(e.TimelineRowID); fila != 0 && (p.Siguiente == 0 || fila < p.Siguiente) {
@@ -148,14 +167,26 @@ func (c *Client) pagina(ctx context.Context, sala id.RoomID, antes int64, limite
 		if e.LastEditRowID != 0 {
 			e.LastEditRef = ediciones[e.LastEditRowID]
 		}
-		if m, ok := mensaje(ctx, h, e, autores); ok {
+		if m, ok := c.mensaje(ctx, h, e, autores); ok {
 			p.Mensajes = append(p.Mensajes, m)
+		}
+	}
+	if antes == 0 {
+		// Los que no han llegado al servidor no están en el historial: van al final.
+		pendientes, err := h.DB.Event.GetUnsent(ctx, sala)
+		if err != nil {
+			c.log.Add("mensajes sin enviar: " + err.Error())
+		}
+		for _, e := range pendientes {
+			if m, ok := c.mensaje(ctx, h, e, autores); ok {
+				p.Mensajes = append(p.Mensajes, m)
+			}
 		}
 	}
 	return p, nil
 }
 
-func mensaje(ctx context.Context, h *hicli.HiClient, e *database.Event, autores map[id.UserID]string) (Mensaje, bool) {
+func (c *Client) mensaje(ctx context.Context, h *hicli.HiClient, e *database.Event, autores map[id.UserID]persona) (Mensaje, bool) {
 	if e.StateKey != nil || e.RelationType == event.RelReplace {
 		return Mensaje{}, false
 	}
@@ -163,22 +194,29 @@ func mensaje(ctx context.Context, h *hicli.HiClient, e *database.Event, autores 
 	if clase == "" {
 		return Mensaje{}, false
 	}
+	quien := autor(ctx, h, e.RoomID, e.Sender, autores)
 	m := Mensaje{
 		ID:      e.ID,
 		Fila:    int64(e.TimelineRowID),
 		Txn:     e.TransactionID,
-		Autor:   autor(ctx, h, e.RoomID, e.Sender, autores),
+		Autor:   quien.nombre,
+		AutorID: e.Sender,
+		Avatar:  quien.avatar,
+		Color:   indiceColor(e.Sender.String()),
 		Propio:  e.Sender == h.Account.UserID,
 		Hora:    e.Timestamp.UnixMilli(),
 		Texto:   txt,
 		Clase:   clase,
 		Editado: e.LastEditRef != nil,
 	}
+	if strings.HasPrefix(e.ID.String(), "~") {
+		m.Fila = 0
+	}
 	if m.Propio {
 		switch {
 		case !strings.HasPrefix(e.ID.String(), "~"):
 			m.Estado = "enviado"
-		case e.SendError == "" || e.SendError == "not sent":
+		case c.seEnvia(e.TransactionID):
 			m.Estado = "enviando"
 		default:
 			m.Estado = "error"
@@ -219,18 +257,33 @@ func texto(e *database.Event) (string, string) {
 	return contenido.Body, "texto"
 }
 
-func autor(ctx context.Context, h *hicli.HiClient, sala id.RoomID, usuario id.UserID, vistos map[id.UserID]string) string {
-	if n, ok := vistos[usuario]; ok {
-		return n
+type persona struct{ nombre, avatar string }
+
+func autor(ctx context.Context, h *hicli.HiClient, sala id.RoomID, usuario id.UserID, vistos map[id.UserID]persona) persona {
+	if p, ok := vistos[usuario]; ok {
+		return p
 	}
-	nombre := usuario.Localpart()
+	p := persona{nombre: usuario.Localpart()}
 	if e, err := h.DB.CurrentState.Get(ctx, sala, event.StateMember, usuario.String()); err == nil && e != nil {
-		if m, ok := e.GetMautrixContent().Parsed.(*event.MemberEventContent); ok && m.Displayname != "" {
-			nombre = m.Displayname
+		if m, ok := e.GetMautrixContent().Parsed.(*event.MemberEventContent); ok {
+			if n := strings.TrimSpace(m.Displayname); n != "" {
+				p.nombre = n
+			}
+			if uri, err := m.AvatarURL.Parse(); err == nil {
+				p.avatar = direccionAvatar(&uri)
+			}
 		}
 	}
-	vistos[usuario] = nombre
-	return nombre
+	vistos[usuario] = p
+	return p
+}
+
+// indiceColor reparte las iniciales entre los seis colores de la interfaz, siempre el mismo
+// para la misma sala o persona.
+func indiceColor(s string) int {
+	f := fnv.New32a()
+	_, _ = f.Write([]byte(s))
+	return int(f.Sum32() % 6)
 }
 
 // Enviar manda un texto tal cual, sin interpretar órdenes ni formato. En una sala
@@ -246,12 +299,14 @@ func (c *Client) Enviar(ctx context.Context, sala id.RoomID, txt string) (*Mensa
 	} else if len(txt) > maxTexto {
 		return nil, fmt.Errorf("el mensaje es demasiado largo (%d caracteres)", utf8.RuneCountInString(txt))
 	}
-	e, err := h.SendMessage(h.Log.WithContext(ctx), sala, event.MessageEventContent{MsgType: event.MsgText, Body: txt}, nil)
+	e, err := h.SendMessage(h.Log.WithContext(ctx), sala, event.MessageEventContent{MsgType: event.MsgText, Body: txt}, nil, func(txn string) {
+		c.ponerEnviando(txn, true)
+	})
 	if err != nil {
 		c.log.Add("envío: " + err.Error())
 		return nil, traducir(err)
 	}
-	m, _ := mensaje(ctx, h, e, map[id.UserID]string{})
+	m, _ := c.mensaje(ctx, h, e, map[id.UserID]persona{})
 	m.Estado = "enviando"
 	return &m, nil
 }
@@ -262,7 +317,40 @@ func (c *Client) Reintentar(ctx context.Context, txn string) error {
 	if err != nil {
 		return err
 	}
-	_, err = h.Resend(h.Log.WithContext(ctx), txn)
+	c.ponerEnviando(txn, true)
+	if _, err = h.Resend(h.Log.WithContext(ctx), txn); err != nil {
+		c.ponerEnviando(txn, false)
+	}
+	return traducir(err)
+}
+
+// Descartar borra un mensaje que no se ha podido enviar.
+func (c *Client) Descartar(ctx context.Context, txn string) error {
+	h, err := c.backend()
+	if err != nil {
+		return err
+	}
+	if c.seEnvia(txn) {
+		return errors.New("el mensaje se está enviando")
+	}
+	if err = h.DB.Event.DeleteUnsent(ctx, txn); err != nil {
+		return errors.New("no se pudo descartar el mensaje")
+	}
+	return nil
+}
+
+// MarcarLeido envía la confirmación de lectura hasta el mensaje dado.
+func (c *Client) MarcarLeido(ctx context.Context, sala id.RoomID, evento id.EventID) error {
+	h, err := c.backend()
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(evento.String(), "$") {
+		return nil // aún no está en el servidor
+	}
+	if err = h.MarkRead(h.Log.WithContext(ctx), sala, evento, event.ReceiptTypeRead, ""); err != nil {
+		c.log.Add("marca de leído: " + err.Error())
+	}
 	return traducir(err)
 }
 

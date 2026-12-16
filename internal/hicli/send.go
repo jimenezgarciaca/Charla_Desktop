@@ -29,12 +29,14 @@ import (
 
 // SendMessage envía un mensaje ya construido. A diferencia del original, no
 // recibe texto libre ni interpreta órdenes que empiecen por "/": en hicli, una de
-// ellas ("/unencrypted") enviaba sin cifrar en una sala cifrada.
+// ellas ("/unencrypted") enviaba sin cifrar en una sala cifrada. antes recibe el
+// identificador del envío justo antes de que empiece.
 func (h *HiClient) SendMessage(
 	ctx context.Context,
 	roomID id.RoomID,
 	content event.MessageEventContent,
 	relatesTo *event.RelatesTo,
+	antes func(txnID string),
 ) (*database.Event, error) {
 	if content.Mentions == nil {
 		content.Mentions = &event.Mentions{}
@@ -57,7 +59,7 @@ func (h *HiClient) SendMessage(
 			content.RelatesTo = relatesTo
 		}
 	}
-	return h.send(ctx, roomID, event.EventMessage, &event.Content{Parsed: &content})
+	return h.send(ctx, roomID, event.EventMessage, &event.Content{Parsed: &content}, antes)
 }
 
 func (h *HiClient) MarkRead(ctx context.Context, roomID id.RoomID, eventID id.EventID, receiptType event.ReceiptType, threadID string) error {
@@ -152,6 +154,7 @@ func (h *HiClient) send(
 	roomID id.RoomID,
 	evtType event.Type,
 	content any,
+	antes func(txnID string),
 ) (*database.Event, error) {
 	room, err := h.DB.Room.Get(ctx, roomID)
 	if err != nil {
@@ -206,6 +209,9 @@ func (h *HiClient) send(
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to stop typing while sending message")
 		}
 	}()
+	if antes != nil {
+		antes(txnID)
+	}
 	go h.actuallySend(ctx, room, dbEvt, evtType)
 	return dbEvt, nil
 }

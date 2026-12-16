@@ -2,11 +2,19 @@ package chat
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -149,6 +157,15 @@ func TestContraElement(t *testing.T) {
 	sala := el.orden("crearSala", map[string]any{"usuario": "ana", "invitar": bea.Usuario, "nombre": "Sala cifrada", "cifrada": true}).Sala
 	abierta := el.orden("crearSala", map[string]any{"usuario": "ana", "invitar": bea.Usuario, "nombre": "Sala abierta"}).Sala
 
+	// Bea pone foto y nombre.
+	foto := image.NewRGBA(image.Rect(0, 0, 200, 200))
+	draw.Draw(foto, foto.Bounds(), image.NewUniform(color.RGBA{20, 120, 220, 255}), image.Point{}, draw.Src)
+	var pngFoto bytes.Buffer
+	if err := png.Encode(&pngFoto, foto); err != nil {
+		t.Fatal(err)
+	}
+	el.orden("foto", map[string]any{"usuario": "bea", "nombre": "Bea García", "png": pngFoto.Bytes()})
+
 	// Historial anterior a nuestra sesión: solo se lee con la copia de claves.
 	var antiguos []string
 	for i := range 250 {
@@ -216,6 +233,48 @@ func TestContraElement(t *testing.T) {
 		t.Errorf("historial incompleto o desordenado: %d mensajes, se esperaban %d", len(textos), len(antiguos))
 	}
 
+	// Nombre, foto, miembros y último mensaje.
+	esperar(t, "datos de la sala", func() bool {
+		salas, _ = c.Salas(ctx)
+		i := slices.IndexFunc(salas, func(s Sala) bool { return s.ID == sala })
+		return i >= 0 && salas[i].Miembros == 2 && salas[i].Vista == "Bea García: "+antiguos[249]
+	})
+	ultimo := ms[len(ms)-1]
+	if ultimo.Autor != "Bea García" || ultimo.Avatar == "" {
+		t.Errorf("autor: %+v", ultimo)
+	}
+	for range 2 { // la segunda sale de la base de datos
+		w := httptest.NewRecorder()
+		c.ServeHTTP(w, httptest.NewRequest(http.MethodGet, ultimo.Avatar, nil))
+		img, err := png.Decode(w.Body)
+		if err != nil || w.Code != http.StatusOK || img.Bounds().Dx() != ladoAvatar {
+			t.Fatal("foto de bea:", w.Code, err)
+		}
+		if r, g, b, _ := img.At(48, 48).RGBA(); b>>8 < 200 || r>>8 > 50 || g>>8 > 150 {
+			t.Error("la foto no es la de bea")
+		}
+	}
+	// Marcar como leído: baja el contador y lo ve la otra persona.
+	noLeidos := func(n int) func() bool {
+		return func() bool {
+			salas, _ = c.Salas(ctx)
+			i := slices.IndexFunc(salas, func(s Sala) bool { return s.ID == sala })
+			return salas[i].NoLeidos == n
+		}
+	}
+	if err := c.MarcarLeido(ctx, sala, ultimo.ID); err != nil {
+		t.Fatal(err)
+	}
+	el.orden("leidoPor", map[string]any{"usuario": "bea", "lector": ana.Usuario, "sala": sala, "texto": antiguos[249]})
+	el.orden("enviar", map[string]any{"usuario": "bea", "sala": sala, "textos": []string{"Sin leer 1", "Sin leer 2"}})
+	esperar(t, "dos sin leer", noLeidos(2))
+	sinLeer := contiene(todos(t, c, sala), "Sin leer 2")
+	if err := c.MarcarLeido(ctx, sala, sinLeer.ID); err != nil {
+		t.Fatal(err)
+	}
+	esperar(t, "contador a cero", noLeidos(0))
+	el.orden("leidoPor", map[string]any{"usuario": "bea", "lector": ana.Usuario, "sala": sala, "texto": "Sin leer 2"})
+
 	// Enviar: lo leen nuestra otra sesión y la otra persona, y va cifrado.
 	enviar := func(sala id.RoomID, texto string) respuesta {
 		t.Helper()
@@ -251,6 +310,22 @@ func TestContraElement(t *testing.T) {
 	el.orden("enviar", map[string]any{"usuario": "bea", "sala": sala, "textos": []string{"Respuesta de bea"}})
 	esperar(t, "mensaje de bea", func() bool { return contiene(todos(t, c, sala), "Respuesta de bea") != nil })
 
+	// Sin red: los mensajes quedan sin enviar y siguen ahí al volver a abrir.
+	h, _ := c.backend()
+	buena := h.Client.HomeserverURL
+	h.Client.HomeserverURL = &url.URL{Scheme: "https", Host: "localhost:1"}
+	h.Client.DefaultHTTPRetries = 0
+	for _, s := range []string{"Se queda", "Se descarta"} {
+		if _, err := c.Enviar(ctx, abierta, s); err != nil {
+			t.Fatal(err)
+		}
+		esperar(t, "envío fallido", func() bool {
+			m := contiene(todos(t, c, abierta), s)
+			return m != nil && m.Estado == "error"
+		})
+	}
+	h.Client.HomeserverURL = buena
+
 	// Cerrar y volver a abrir: la sesión sigue y llega lo enviado entre tanto.
 	c.Stop()
 	el.orden("enviar", map[string]any{"usuario": "bea", "sala": sala, "textos": []string{"Con la app cerrada"}})
@@ -261,6 +336,29 @@ func TestContraElement(t *testing.T) {
 	}
 	esperar(t, "mensaje recibido con la app cerrada", func() bool { return contiene(todos(t, c, sala), "Con la app cerrada") != nil })
 	enviar(sala, "Después de reabrir")
+	m := contiene(todos(t, c, abierta), "Se descarta")
+	if m == nil || m.Estado != "error" {
+		t.Fatalf("mensaje sin enviar tras reabrir: %+v", m)
+	}
+	if err := c.Descartar(ctx, m.Txn); err != nil || contiene(todos(t, c, abierta), "Se descarta") != nil {
+		t.Error("no se descartó:", err)
+	}
+	m = contiene(todos(t, c, abierta), "Se queda")
+	if m == nil || m.Estado != "error" {
+		t.Fatalf("mensaje sin enviar tras reabrir: %+v", m)
+	}
+	if err := c.Reintentar(ctx, m.Txn); err != nil {
+		t.Fatal(err)
+	}
+	el.orden("recibir", map[string]any{"usuario": "bea", "sala": abierta, "texto": "Se queda"})
+	esperar(t, "reenvío confirmado", func() bool {
+		v := contiene(todos(t, c, abierta), "Se queda")
+		return v != nil && v.Estado == "enviado"
+	})
+	// Un mensaje enviado no se puede descartar.
+	if err := c.Descartar(ctx, m.Txn); err != nil || contiene(todos(t, c, abierta), "Se queda") == nil {
+		t.Error("descartó un mensaje enviado:", err)
+	}
 
 	informe := log.Report("prueba", c.Diagnostico(ctx))
 	t.Log("\n" + informe)
@@ -269,7 +367,9 @@ func TestContraElement(t *testing.T) {
 			t.Errorf("el informe contiene %q", privado)
 		}
 	}
-	sinClaro(t, dir, "Mensaje antiguo", "ñandú", ana.Usuario, servidor, "syt_")
+	// Textos largos: tres o cuatro letras salen por azar en un megabyte cifrado.
+	h, _ = c.backend()
+	sinClaro(t, dir, "Mensaje antiguo", "Bea García", "\x89PNG\r\n\x1a\n", ana.Usuario, servidor, h.Account.AccessToken)
 
 	if err := c.Logout(ctx); err != nil {
 		t.Fatal(err)

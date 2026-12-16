@@ -4,7 +4,7 @@ on:
   push:
     branches:
       - main
-      - prueba-tecnica # la 0.0 se publica desde su rama y no se une a main
+      - release-* # cada versión se publica desde su rama antes de unirla a main
   pull_request:
   workflow_dispatch:
 
@@ -145,7 +145,7 @@ jobs:
           cd internal/chat
           bash ../../prueba/synapse.sh "$RUNNER_TEMP/synapse" "$RUNNER_TEMP/chat.test" -test.v -test.timeout 10m
 
-  # Push a main o a la rama de prueba, o ejecución manual: sustituye la release "ultima" (prerelease).
+  # Push a main o a una rama release-*, o ejecución manual: sustituye la release "ultima" (prerelease).
   preparar-release:
     if: ${{ github.event_name != 'pull_request' }}
     needs: [secretos, verificar, integracion]

@@ -1,6 +1,13 @@
 package chat
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -85,6 +92,80 @@ func TestSaltarPaginasVacias(t *testing.T) {
 		}
 		if nombre == "vacía y luego llena" && (posiciones[1] != 7 || posiciones[2] != -3) {
 			t.Errorf("posiciones: %v", posiciones)
+		}
+	}
+}
+
+func TestEnlaceSeguro(t *testing.T) {
+	for _, bueno := range []string{"https://example.com/carta?x=1#y", "https://example.com:8443/a"} {
+		if s, err := EnlaceSeguro(bueno); err != nil || s != bueno {
+			t.Errorf("%s: %s %v", bueno, s, err)
+		}
+	}
+	for _, malo := range []string{"http://example.com", "file:///etc/passwd", "javascript:alert(1)", "https://", "https:///x",
+		"https://banco.example@otro.example/", "ms-settings:", "https://example.com\x00", ""} {
+		if s, err := EnlaceSeguro(malo); err == nil {
+			t.Errorf("aceptó %q como %q", malo, s)
+		}
+	}
+}
+
+func TestNormalizarAvatar(t *testing.T) {
+	// Foto apaisada: izquierda roja, centro verde, derecha roja. Queda el centro.
+	orig := image.NewRGBA(image.Rect(0, 0, 600, 200))
+	for y := range 200 {
+		for x := range 600 {
+			c := color.RGBA{255, 0, 0, 255}
+			if x >= 200 && x < 400 {
+				c = color.RGBA{0, 255, 0, 255}
+			}
+			orig.Set(x, y, c)
+		}
+	}
+	var b bytes.Buffer
+	if err := jpeg.Encode(&b, orig, &jpeg.Options{Quality: 95}); err != nil {
+		t.Fatal(err)
+	}
+	datos, err := normalizarAvatar(b.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := png.Decode(bytes.NewReader(datos))
+	if err != nil || res.Bounds().Dx() != ladoAvatar || res.Bounds().Dy() != ladoAvatar {
+		t.Fatal(err, res.Bounds())
+	}
+	if r, g, _, _ := res.At(48, 48).RGBA(); r>>8 > 30 || g>>8 < 220 {
+		t.Error("no conserva el centro de la foto")
+	}
+	gigante := image.NewGray(image.Rect(0, 0, 8000, 3000))
+	b.Reset()
+	if err = png.Encode(&b, gigante); err != nil {
+		t.Fatal(err)
+	}
+	for nombre, malo := range map[string][]byte{
+		"svg":     []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>`),
+		"vacía":   nil,
+		"cortada": datos[:40],
+		"gigante": b.Bytes(),
+	} {
+		if _, err = normalizarAvatar(malo); err == nil {
+			t.Error("aceptó una foto", nombre)
+		}
+	}
+}
+
+// La ventana solo puede pedir fotos por esta vía.
+func TestServirAvatares(t *testing.T) {
+	c := New(t.TempDir(), &memoria{}, &diag.Log{}, func(string, any) {})
+	for _, ruta := range []string{"/", "/avatar/", "/avatar/example.com", "/avatar/example.com/a/b", "/avatar//x", "/charla.db", "/avatar/../charla.db"} {
+		for _, metodo := range []string{http.MethodGet, http.MethodPost} {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(metodo, "/", nil)
+			r.URL.Path = ruta
+			c.ServeHTTP(w, r)
+			if w.Code != http.StatusNotFound {
+				t.Errorf("%s %s: %d", metodo, ruta, w.Code)
+			}
 		}
 	}
 }

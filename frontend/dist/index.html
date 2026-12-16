@@ -3,11 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
   <title>Charla Desktop</title>
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
+  <svg hidden aria-hidden="true">
+    <symbol id="i-buscar" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></symbol>
+    <symbol id="i-candado" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+    <symbol id="i-abierto" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/></symbol>
+    <symbol id="i-enviar" viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-3-7-7-1z"/></symbol>
+    <symbol id="i-bajar" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
+    <symbol id="i-cerrar" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-sinred" viewBox="0 0 24 24"><path d="M3 3l18 18M8.5 16.5a5 5 0 0 1 7 0M5 13a10 10 0 0 1 5-2.7M14 10.3a10 10 0 0 1 5 2.7M12 20h0"/></symbol>
+    <symbol id="i-informe" viewBox="0 0 24 24"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6"/></symbol>
+    <symbol id="i-salir" viewBox="0 0 24 24"><path d="M14 4h5v16h-5M10 8l-4 4 4 4M6 12h9"/></symbol>
+  </svg>
+
   <main id="p-cargando" class="centro"><p>Abriendo…</p></main>
 
   <main id="p-inicio" class="centro" hidden>
@@ -45,25 +58,37 @@
 
   <div id="p-lista" class="app" hidden>
     <aside>
-      <header><h1>Charla</h1><span id="conexion"></span></header>
-      <div id="salas" role="listbox" aria-label="Salas" tabindex="0"></div>
-      <footer>
-        <button class="plano" type="button" id="m-diagnostico">Diagnóstico</button>
-        <button class="plano" type="button" id="m-salir">Cerrar sesión</button>
-      </footer>
+      <header>
+        <h1>Charla</h1>
+        <button class="icono" type="button" id="m-abrir" aria-label="Menú" aria-haspopup="menu" aria-expanded="false"><svg><use href="#i-menu"/></svg></button>
+        <div id="menu" role="menu" hidden>
+          <p><span id="m-usuario"></span><br><span id="m-version"></span></p>
+          <button type="button" role="menuitem" id="m-diagnostico"><svg><use href="#i-informe"/></svg>Diagnóstico</button>
+          <button type="button" role="menuitem" id="m-salir"><svg><use href="#i-salir"/></svg>Cerrar sesión</button>
+        </div>
+      </header>
+      <label id="buscador">
+        <svg><use href="#i-buscar"/></svg>
+        <input id="buscar" type="text" placeholder="Buscar salas" aria-label="Buscar salas" spellcheck="false" autocomplete="off">
+        <button class="icono" type="button" id="borrar-busqueda" aria-label="Borrar la búsqueda" hidden><svg><use href="#i-cerrar"/></svg></button>
+      </label>
+      <nav id="salas" aria-label="Salas"></nav>
     </aside>
     <section>
-      <header>
-        <div class="titulo"><h2 id="c-nombre"></h2><span id="c-cifrada"></span></div>
-        <button class="tonal" type="button" id="c-mil" hidden>Cargar 1000</button>
-        <button class="tonal" type="button" id="c-inventados" hidden>2000 inventados</button>
+      <header id="c-cabecera" hidden>
+        <h2 id="c-nombre"></h2>
+        <p id="c-detalle"><svg><use id="c-candado" href="#i-candado"/></svg><span id="c-texto"></span></p>
       </header>
+      <div id="sinred" role="status" hidden><svg><use href="#i-sinred"/></svg><span>Sin conexión. Los mensajes guardados se pueden leer.</span></div>
       <div id="barra" hidden></div>
-      <div id="mensajes" tabindex="0" aria-live="polite"><p class="vacio">Elige una sala</p></div>
-      <button id="bajar" type="button" title="Ir al último mensaje" hidden>↓</button>
+      <div id="zona">
+        <div id="mensajes" tabindex="0"><div id="columna"></div></div>
+        <p id="vacio">Elige una sala</p>
+        <button id="bajar" type="button" aria-label="Ir al último mensaje" hidden><svg><use href="#i-bajar"/></svg></button>
+      </div>
       <form id="redactar" hidden>
         <textarea id="texto" rows="1" placeholder="Mensaje" aria-label="Mensaje"></textarea>
-        <button class="lleno" type="submit">Enviar</button>
+        <button class="enviar" type="submit" aria-label="Enviar"><svg><use href="#i-enviar"/></svg></button>
       </form>
     </section>
   </div>

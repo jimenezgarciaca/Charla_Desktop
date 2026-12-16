@@ -29,7 +29,8 @@ func main() {
 		MinWidth:  720,
 		MinHeight: 480,
 		AssetServer: &assetserver.Options{
-			Assets: assets,
+			Assets:  assets,
+			Handler: app, // fotos de salas y personas
 		},
 		BackgroundColour:         &options.RGBA{R: 254, G: 247, B: 255, A: 255},
 		EnableDefaultContextMenu: true, // copiar y pegar con el botón derecho

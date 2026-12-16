@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -40,6 +41,15 @@ func (a *App) startup(ctx context.Context) {
 		runtime.EventsEmit(ctx, nombre, datos)
 	})
 	go a.chat.Start(ctx)
+}
+
+// ServeHTTP da a la ventana las fotos de salas y personas.
+func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if a.chat == nil {
+		http.NotFound(w, r)
+		return
+	}
+	a.chat.ServeHTTP(w, r)
 }
 
 func (a *App) shutdown(context.Context) { a.chat.Stop() }
@@ -122,6 +132,30 @@ func (a *App) Enviar(sala, texto string) (*chat.Mensaje, error) {
 	return a.chat.Enviar(ctx, id.RoomID(sala), texto)
 }
 
+// MarcarLeido confirma la lectura hasta el mensaje dado.
+func (a *App) MarcarLeido(sala, evento string) error {
+	ctx, fin := a.plazo(30 * time.Second)
+	defer fin()
+	return a.chat.MarcarLeido(ctx, id.RoomID(sala), id.EventID(evento))
+}
+
+// Descartar borra un mensaje que no se ha podido enviar.
+func (a *App) Descartar(txn string) error {
+	ctx, fin := a.plazo(30 * time.Second)
+	defer fin()
+	return a.chat.Descartar(ctx, txn)
+}
+
+// AbrirEnlace abre una dirección https en el navegador del sistema.
+func (a *App) AbrirEnlace(direccion string) error {
+	u, err := chat.EnlaceSeguro(direccion)
+	if err != nil {
+		return err
+	}
+	runtime.BrowserOpenURL(a.ctx, u)
+	return nil
+}
+
 // Reintentar vuelve a enviar un mensaje que falló.
 func (a *App) Reintentar(txn string) error {
 	ctx, fin := a.plazo(30 * time.Second)
@@ -129,8 +163,8 @@ func (a *App) Reintentar(txn string) error {
 	return a.chat.Reintentar(ctx, txn)
 }
 
-// Diagnostico devuelve el informe. ventana son las medidas que toma la interfaz.
-func (a *App) Diagnostico(ventana string) string {
+// Diagnostico devuelve el informe. pintados es el número de mensajes en la ventana.
+func (a *App) Diagnostico(pintados int) string {
 	ctx, fin := a.plazo(30 * time.Second)
 	defer fin()
 	datos := a.chat.Diagnostico(ctx)
@@ -138,7 +172,7 @@ func (a *App) Diagnostico(ventana string) string {
 	goruntime.ReadMemStats(&m)
 	datos = append(datos,
 		[2]string{"Memoria de Go", fmt.Sprintf("%d MiB", m.Sys/(1<<20))},
-		[2]string{"Ventana", diag.Clean(ventana)},
+		[2]string{"Mensajes en la ventana", fmt.Sprint(pintados)},
 	)
 	return a.log.Report(appinfo.Display(), datos)
 }

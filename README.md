@@ -2,7 +2,7 @@
 
 Cliente de escritorio para [Matrix](https://matrix.org), sencillo y ligero, para Linux y Windows. Es el compañero de [Charla](https://github.com/jimenezgarciaca/Matrix-app) para Android.
 
-Estado: versión 0.0, una prueba técnica. Inicia sesión, verifica la sesión con la clave de recuperación, muestra las salas y envía y recibe texto cifrado. No tiene avisos, imágenes ni archivos.
+Estado: versión 0.1. Envía y recibe texto cifrado de extremo a extremo, con verificación mediante la clave de recuperación, historial, fotos de perfil, marca de leído y buscador de salas. Todavía no tiene avisos, imágenes ni archivos.
 
 ## Descarga
 
@@ -14,7 +14,7 @@ Binarios en la release `ultima`: `charla-desktop-linux-amd64` y `charla-desktop-
 
 ## Datos en el equipo
 
-Los mensajes, las claves y el token de acceso se guardan en una base de datos cifrada con ChaCha20-Poly1305. La clave es aleatoria y está en el llavero del sistema. La contraseña no se guarda. Cerrar sesión lo borra todo.
+Los mensajes, las fotos de perfil, las claves y el token de acceso se guardan en una base de datos cifrada con ChaCha20-Poly1305. La clave es aleatoria y está en el llavero del sistema. La contraseña no se guarda. Cerrar sesión lo borra todo.
 
 ## Compilación
 

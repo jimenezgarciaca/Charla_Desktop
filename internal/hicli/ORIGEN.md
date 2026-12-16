@@ -10,4 +10,6 @@ No se sigue al proyecto original. Cambios:
 
 - Claves de mensajes: las que no se encuentran en la copia del servidor se vuelven a buscar al conectar y cada cinco minutos. El original no las volvía a buscar.
 
+- Mensajes que no han llegado al servidor: se pueden consultar y borrar.
+
 - Ediciones: incluyen el texto alternativo que pide la especificación de Matrix.

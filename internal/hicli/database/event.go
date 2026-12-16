@@ -37,6 +37,8 @@ const (
 	getManyEventsByRowID             = getEventBaseQuery + `WHERE rowid IN (%s)`
 	getEventByID                     = getEventBaseQuery + `WHERE room_id = $1 AND event_id = $2`
 	getEventByTransactionID          = getEventBaseQuery + `WHERE transaction_id = $1`
+	getUnsentEvents                  = getEventBaseQuery + `WHERE room_id = $1 AND substr(event_id, 1, 1) = '~' AND relation_type IS NOT 'm.replace' ORDER BY rowid`
+	deleteUnsentEvent                = `DELETE FROM event WHERE transaction_id = $1 AND substr(event_id, 1, 1) = '~'`
 	getFailedEventsByMegolmSessionID = getEventBaseQuery + `
 		WHERE room_id = $1 AND megolm_session_id = $2 AND decryption_error IS NOT NULL
 	`
@@ -136,6 +138,16 @@ func (eq *EventQuery) GetByID(ctx context.Context, roomID id.RoomID, eventID id.
 
 func (eq *EventQuery) GetByTransactionID(ctx context.Context, txnID string) (*Event, error) {
 	return eq.QueryOne(ctx, getEventByTransactionID, txnID)
+}
+
+// GetUnsent devuelve los mensajes propios de una sala que no han llegado al servidor.
+func (eq *EventQuery) GetUnsent(ctx context.Context, roomID id.RoomID) ([]*Event, error) {
+	return eq.QueryMany(ctx, getUnsentEvents, roomID)
+}
+
+// DeleteUnsent borra un mensaje que no ha llegado al servidor. Uno enviado no se toca.
+func (eq *EventQuery) DeleteUnsent(ctx context.Context, txnID string) error {
+	return eq.Exec(ctx, deleteUnsentEvent, txnID)
 }
 
 func (eq *EventQuery) GetByRowID(ctx context.Context, rowID EventRowID) (*Event, error) {

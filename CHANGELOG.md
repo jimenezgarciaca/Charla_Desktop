@@ -1,5 +1,23 @@
 # Cambios
 
+## 0.1.0
+
+- Ventana nueva: lista de salas con el último mensaje y conversación centrada, con burbujas agrupadas por persona. Tema claro y oscuro según el sistema.
+
+- Fotos de salas y personas. Se guardan reducidas en la base de datos cifrada.
+
+- Buscador de salas.
+
+- Marca de leído: se confirma la lectura cuando la ventana está activa y se ve el último mensaje.
+
+- Enlaces https que se abren en el navegador del sistema.
+
+- Un mensaje que no se puede enviar se conserva al cerrar la app y se puede reintentar o descartar.
+
+- Aviso cuando no hay conexión.
+
+- Se quitan los botones de prueba.
+
 ## 0.0.2
 
 - Corregido: el historial dejaba de cargarse si el servidor devolvía una página sin mensajes aunque quedaran anteriores.

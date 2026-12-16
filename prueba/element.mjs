@@ -91,6 +91,20 @@ const ordenes = {
     const info = e.isEncrypted() ? await c.getCrypto().getEncryptionInfoForEvent(e) : null;
     return { cifrado: e.isEncrypted(), escudo: info ? info.shieldColour : -1 };
   },
+  // Espera a que "lector" haya confirmado la lectura del mensaje.
+  async leidoPor({ usuario, lector, sala, texto }) {
+    const c = clientes[usuario], r = c.getRoom(sala);
+    const e = r.getLiveTimeline().getEvents().find((x) => x.getContent()?.body === texto);
+    await hasta("confirmación de lectura", () => r.hasUserReadEvent(lector, e.getId()));
+    return {};
+  },
+  async foto({ usuario, png, nombre }) {
+    const c = clientes[usuario];
+    const { content_uri } = await c.uploadContent(Buffer.from(png, "base64"), { type: "image/png" });
+    await c.setAvatarUrl(content_uri);
+    await c.setDisplayName(nombre);
+    return {};
+  },
   async dispositivoVerificado({ usuario, nombre }) {
     const c = clientes[usuario];
     return await hasta("dispositivo verificado", async () => {

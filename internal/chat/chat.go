@@ -69,6 +69,11 @@ type Client struct {
 
 	verificada   time.Time
 	primeraCarga time.Duration
+
+	// enviando son los mensajes que se están mandando ahora. Los que quedaron a medias
+	// en otra ejecución no están y se muestran como sin enviar.
+	enviando map[string]bool
+	avatares avatares
 }
 
 // New crea el cliente. avisar recibe "estado" (Estado) y "cambio" (Cambio).
@@ -199,10 +204,14 @@ func (c *Client) abrir(ctx context.Context, claves secret.Keys) error {
 	if err == nil {
 		err = h.Load(ctx, usuario)
 	}
+	if err == nil {
+		err = prepararAvatares(ctx, db)
+	}
 	if err != nil {
 		_ = db.Close()
 		return err
 	}
+	c.avatares.olvidar()
 	c.mu.Lock()
 	c.h, c.db, c.conexion = h, db, ""
 	c.mu.Unlock()
@@ -213,7 +222,7 @@ func (c *Client) abrir(ctx context.Context, claves secret.Keys) error {
 func (c *Client) cerrar() {
 	c.mu.Lock()
 	h, db, parar := c.h, c.db, c.parar
-	c.h, c.db, c.parar, c.conexion = nil, nil, nil, ""
+	c.h, c.db, c.parar, c.conexion, c.enviando = nil, nil, nil, "", nil
 	c.mu.Unlock()
 	if parar != nil {
 		parar()
@@ -339,6 +348,25 @@ func (c *Client) Stop() {
 	c.cerrar()
 }
 
+func (c *Client) ponerEnviando(txn string, si bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !si {
+		delete(c.enviando, txn)
+		return
+	}
+	if c.enviando == nil {
+		c.enviando = map[string]bool{}
+	}
+	c.enviando[txn] = true
+}
+
+func (c *Client) seEnvia(txn string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.enviando[txn]
+}
+
 func (c *Client) ponerConexion(s string) {
 	c.mu.Lock()
 	igual := c.conexion == s
@@ -381,6 +409,7 @@ func (c *Client) recibir(evt any) {
 		if evt.Error != nil {
 			c.log.Add("envío: " + evt.Error.Error())
 		}
+		c.ponerEnviando(evt.Event.TransactionID, false)
 		c.avisar("envio", Envio{Txn: evt.Event.TransactionID, Sala: evt.Event.RoomID, Error: evt.Event.SendError != ""})
 	}
 }
