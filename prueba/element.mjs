@@ -2,7 +2,7 @@
 // criptografía de Element (vodozemac). Recibe órdenes JSON por la entrada, una por
 // línea, y responde igual. Todas las cuentas y claves son inventadas.
 import { createInterface } from "node:readline";
-import { createCipheriv, createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { createClient, ClientEvent, MsgType, EventType, Preset, Visibility } from "matrix-js-sdk";
 import { logger } from "matrix-js-sdk/lib/logger.js";
 
@@ -110,6 +110,32 @@ const ordenes = {
     const e = c.getRoom(sala).getLiveTimeline().getEvents().findLast((x) => x.getSender() === c.getUserId() && x.getId().startsWith("$"));
     await c.redactEvent(sala, e.getId());
     return {};
+  },
+  // Descarga un archivo, lo descifra como indica la especificación y lo devuelve.
+  async archivo({ usuario, sala, nombre }) {
+    const c = clientes[usuario];
+    const e = await hasta(`archivo en ${usuario}`, () =>
+      c.getRoom(sala)?.getLiveTimeline().getEvents().find((x) => x.getContent()?.body === nombre));
+    const m = e.getContent();
+    const bajar = async (url, file, info) => {
+      const r = await fetch(c.mxcUrlToHttp(file ? file.url : url, undefined, undefined, undefined, false, true, true), { headers: { Authorization: `Bearer ${c.getAccessToken()}` } });
+      if (!r.ok) throw new Error(`descarga: ${r.status}`);
+      let b = Buffer.from(await r.arrayBuffer());
+      if (file) {
+        if (createHash("sha256").update(b).digest("base64").replace(/=+$/, "") !== file.hashes.sha256) throw new Error("huella");
+        const d = createDecipheriv("aes-256-ctr", Buffer.from(file.key.k, "base64url"), Buffer.from(file.iv, "base64"));
+        b = Buffer.concat([d.update(b), d.final()]);
+      } else if (!r.headers.get("content-type").startsWith(info.mimetype)) {
+        throw new Error(`tipo ${r.headers.get("content-type")}`);
+      }
+      if (b.length !== info.size) throw new Error(`tamaño ${b.length}, dice ${info.size}`);
+      return b.toString("base64");
+    };
+    const i = m.info;
+    return {
+      tipo: m.msgtype, cifrado: e.isEncrypted() && !!m.file && !m.url, datos: await bajar(m.url, m.file, i),
+      mini: i.thumbnail_info ? await bajar(i.thumbnail_url, i.thumbnail_file, i.thumbnail_info) : "",
+    };
   },
   async cifrarSala({ usuario, sala }) {
     await clientes[usuario].sendStateEvent(sala, EventType.RoomEncryption, { algorithm: "m.megolm.v1.aes-sha2" }, "");

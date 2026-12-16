@@ -21,6 +21,7 @@ import (
 	"github.com/jimenezgarciaca/Charla_Desktop/internal/avisos"
 	"github.com/jimenezgarciaca/Charla_Desktop/internal/chat"
 	"github.com/jimenezgarciaca/Charla_Desktop/internal/diag"
+	"github.com/jimenezgarciaca/Charla_Desktop/internal/portapapeles"
 	"github.com/jimenezgarciaca/Charla_Desktop/internal/secret"
 )
 
@@ -54,6 +55,12 @@ func (a *App) startup(ctx context.Context) {
 			}
 		default:
 			runtime.EventsEmit(ctx, nombre, datos)
+		}
+	})
+	// Las rutas de lo que se suelta en la ventana llegan aquí, no a la interfaz.
+	runtime.OnFileDrop(ctx, func(_, _ int, rutas []string) {
+		if len(rutas) > 0 {
+			go a.chat.Adjuntar(ctx, rutas)
 		}
 	})
 	go a.avisar(dir)
@@ -206,6 +213,48 @@ func (a *App) Enviar(sala, texto string) (*chat.Mensaje, error) {
 	ctx, fin := a.plazo(30 * time.Second)
 	defer fin()
 	return a.chat.Enviar(ctx, id.RoomID(sala), texto)
+}
+
+// ElegirAdjuntos pregunta qué ficheros enviar y los deja en la bandeja.
+func (a *App) ElegirAdjuntos() error {
+	rutas, err := runtime.OpenMultipleFilesDialog(a.ctx, runtime.OpenDialogOptions{Title: "Adjuntar"})
+	if err != nil {
+		a.log.Add("diálogo de adjuntar: " + err.Error())
+		return errors.New("no se ha podido abrir el diálogo de adjuntar")
+	}
+	if len(rutas) > 0 {
+		a.chat.Adjuntar(a.ctx, rutas)
+	}
+	return nil
+}
+
+// PegarAdjunto deja en la bandeja un archivo del portapapeles.
+func (a *App) PegarAdjunto(nombre, datos string) { a.chat.Pegar(a.ctx, nombre, datos) }
+
+// PegarDelSistema deja en la bandeja la imagen o los ficheros del portapapeles. Si lo que
+// hay es texto, lo devuelve. Solo se usa en Linux.
+func (a *App) PegarDelSistema() string {
+	p := portapapeles.Leer()
+	switch {
+	case len(p.Ficheros) > 0:
+		a.chat.Adjuntar(a.ctx, p.Ficheros)
+	case p.Imagen != nil:
+		a.chat.PegarImagen(a.ctx, p.Imagen)
+	}
+	return p.Texto
+}
+
+// QuitarAdjunto saca un archivo de la bandeja.
+func (a *App) QuitarAdjunto(adjunto string) { a.chat.QuitarAdjunto(adjunto) }
+
+// VaciarBandeja descarta los archivos que no se han enviado.
+func (a *App) VaciarBandeja() { a.chat.VaciarBandeja() }
+
+// EnviarAdjuntos envía los archivos de la bandeja.
+func (a *App) EnviarAdjuntos(sala string) ([]chat.Mensaje, error) {
+	ctx, fin := a.plazo(30 * time.Second)
+	defer fin()
+	return a.chat.EnviarAdjuntos(ctx, id.RoomID(sala))
 }
 
 // MarcarLeido confirma la lectura hasta el mensaje dado.

@@ -178,6 +178,10 @@ func (c *Client) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.servirImagen(w, r)
 		return
 	}
+	if r.URL.Path == RutaBandeja && r.Method == http.MethodGet {
+		c.servirBandeja(w, r)
+		return
+	}
 	resto, ok := strings.CutPrefix(r.URL.Path, PrefijoAvatar)
 	partes := strings.Split(resto, "/")
 	if !ok || r.Method != http.MethodGet || len(partes) != 2 {

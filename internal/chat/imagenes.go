@@ -16,11 +16,16 @@ import (
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 	"maunium.net/go/mautrix/id"
+
+	"github.com/jimenezgarciaca/Charla_Desktop/internal/hicli"
 )
 
 const (
 	ladoMiniatura    = 720  // el doble de lo que ocupa en la conversación, para pantallas densas
 	ladoGrande       = 3072 // como en Charla
+	ladoEnvio        = 2560 // como en Charla
+	ladoMiniEnvio    = 800
+	maxPNG           = 5 << 20
 	maxBytesImagen   = 50 << 20
 	maxPixelesFoto   = 64 << 20 // 50 Mpx es lo que da la cámara de muchos móviles
 	maxGuardadas     = 1000
@@ -58,28 +63,32 @@ func (c *Client) Imagen(ctx context.Context, sala id.RoomID, ev id.EventID, gran
 		return datos, nil
 	}
 	if grande {
-		return c.imagen(ctx, func(w *bytes.Buffer) error { return c.descargar(ctx, h, m.URL, m.File, w, maxBytesImagen) }, ladoGrande, calidadGrande)
+		return c.imagen(ctx, func(w *bytes.Buffer) error { return c.descargar(ctx, h, e, m.URL, m.File, w, maxBytesImagen) }, ladoGrande, calidadGrande)
 	}
 	// La miniatura que adjunta el otro cliente ahorra bajar la imagen entera.
 	if i := m.Info; i != nil && (i.ThumbnailFile != nil || i.ThumbnailURL != "") {
 		datos, _ = c.imagen(ctx, func(w *bytes.Buffer) error {
-			return c.descargar(ctx, h, i.ThumbnailURL, i.ThumbnailFile, w, maxBytesImagen)
+			return c.descargar(ctx, h, e, i.ThumbnailURL, i.ThumbnailFile, w, maxBytesImagen)
 		}, ladoMiniatura, calidadMiniatura)
 	}
 	if datos == nil {
-		datos, err = c.imagen(ctx, func(w *bytes.Buffer) error { return c.descargar(ctx, h, m.URL, m.File, w, maxBytesImagen) }, ladoMiniatura, calidadMiniatura)
+		datos, err = c.imagen(ctx, func(w *bytes.Buffer) error { return c.descargar(ctx, h, e, m.URL, m.File, w, maxBytesImagen) }, ladoMiniatura, calidadMiniatura)
 	}
 	if err != nil {
 		return nil, err
 	}
-	_, err = h.DB.Exec(ctx, "INSERT OR REPLACE INTO charla_imagen (evento, datos, vista) VALUES ($1, $2, $3)", ev, datos, time.Now().UnixMilli())
+	c.guardarMiniatura(ctx, h, ev, datos)
+	return datos, nil
+}
+
+func (c *Client) guardarMiniatura(ctx context.Context, h *hicli.HiClient, ev id.EventID, datos []byte) {
+	_, err := h.DB.Exec(ctx, "INSERT OR REPLACE INTO charla_imagen (evento, datos, vista) VALUES ($1, $2, $3)", ev, datos, time.Now().UnixMilli())
 	if err == nil {
 		_, err = h.DB.Exec(ctx, "DELETE FROM charla_imagen WHERE evento NOT IN (SELECT evento FROM charla_imagen ORDER BY vista DESC LIMIT $1)", maxGuardadas)
 	}
 	if err != nil && ctx.Err() == nil {
 		c.log.Add("guardar miniatura: " + err.Error())
 	}
-	return datos, nil
 }
 
 func (c *Client) imagen(ctx context.Context, bajar func(*bytes.Buffer) error, lado, calidad int) ([]byte, error) {
@@ -88,14 +97,8 @@ func (c *Client) imagen(ctx context.Context, bajar func(*bytes.Buffer) error, la
 	err := c.conTurno(ctx, c.descargas, func() error { return bajar(&b) })
 	if err == nil {
 		err = c.conTurno(ctx, c.imagenes, func() (err error) {
+			defer c.liberarLuego()
 			datos, err = recodificar(b.Bytes(), lado, calidad)
-			// Cuando deja de haber imágenes que preparar se devuelve la memoria al sistema,
-			// en vez de esperar minutos a que lo haga Go.
-			if c.soltarLuego == nil {
-				c.soltarLuego = time.AfterFunc(3*time.Second, debug.FreeOSMemory)
-			} else {
-				c.soltarLuego.Reset(3 * time.Second)
-			}
 			return err
 		})
 	}
@@ -119,16 +122,37 @@ func (c *Client) conTurno(ctx context.Context, turnos chan struct{}, f func() er
 // recodificar decodifica una imagen, la reduce a lado píxeles como mucho, aplica el giro
 // de la cámara y la codifica de nuevo, sin los metadatos.
 func recodificar(datos []byte, lado, calidad int) ([]byte, error) {
-	cfg, formato, err := image.DecodeConfig(bytes.NewReader(datos))
+	img, _, err := abrirImagen(datos, lado)
 	if err != nil {
-		return nil, errFormato
-	} else if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 1<<16 || cfg.Height > 1<<16 || cfg.Width*cfg.Height > maxPixelesFoto {
-		return nil, errDemasiadoGrande
+		return nil, err
 	}
-	orig, _, err := image.Decode(bytes.NewReader(datos))
-	if err != nil {
-		return nil, errFormato
+	lista, err := codificar(img, calidad)
+	return lista.datos, err
+}
+
+// imagenLista es una imagen codificada por la app.
+type imagenLista struct {
+	datos       []byte
+	mime        string
+	ancho, alto int
+}
+
+func codificar(img *image.RGBA, calidad int) (imagenLista, error) {
+	var out bytes.Buffer
+	l := imagenLista{mime: "image/jpeg", ancho: img.Rect.Dx(), alto: img.Rect.Dy()}
+	var err error
+	if img.Opaque() {
+		err = jpeg.Encode(&out, img, &jpeg.Options{Quality: calidad})
+	} else {
+		l.mime = "image/png"
+		err = png.Encode(&out, img)
 	}
+	l.datos = out.Bytes()
+	return l, err
+}
+
+// escalar reduce una imagen a lado píxeles como mucho; si ya cabe, solo la copia.
+func escalar(orig image.Image, lado int) *image.RGBA {
 	b := orig.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if mayor := max(w, h); mayor > lado {
@@ -140,16 +164,90 @@ func recodificar(datos []byte, lado, calidad int) ([]byte, error) {
 	} else {
 		draw.BiLinear.Scale(dst, dst.Bounds(), orig, b, draw.Src, nil)
 	}
+	return dst
+}
+
+// abrirImagen decodifica una imagen, la reduce y aplica el giro de la cámara.
+func abrirImagen(datos []byte, lado int) (*image.RGBA, string, error) {
+	cfg, formato, err := image.DecodeConfig(bytes.NewReader(datos))
+	if err != nil {
+		return nil, "", errFormato
+	} else if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 1<<16 || cfg.Height > 1<<16 || cfg.Width*cfg.Height > maxPixelesFoto {
+		return nil, "", errDemasiadoGrande
+	}
+	orig, _, err := image.Decode(bytes.NewReader(datos))
+	if err != nil {
+		return nil, "", errFormato
+	}
+	dst := escalar(orig, lado)
 	if formato == "jpeg" {
 		dst = girar(dst, orientacion(datos))
 	}
-	var out bytes.Buffer
-	if dst.Opaque() {
-		err = jpeg.Encode(&out, dst, &jpeg.Options{Quality: calidad})
+	return dst, formato, nil
+}
+
+// prepararImagen deja una imagen lista para enviar, sin metadatos, y su miniatura:
+//
+//   - Las fotos (JPEG, WebP), como en Charla: JPEG de 2560 px como mucho.
+//   - Los PNG siguen en PNG y a su tamaño, para que se lea el texto de las capturas. Si
+//     aun así ocupan demasiado, van como las fotos.
+//   - Los GIF van como están, para no perder la animación.
+func (c *Client) prepararImagen(ctx context.Context, datos []byte) (final, mini *imagenLista, err error) {
+	err = c.conTurno(ctx, c.imagenes, func() error {
+		defer c.liberarLuego()
+		_, formato, err := image.DecodeConfig(bytes.NewReader(datos))
+		if err != nil {
+			return errFormato
+		}
+		lado := ladoEnvio
+		if formato == "png" || formato == "gif" {
+			lado = 1 << 16
+		}
+		img, _, err := abrirImagen(datos, lado)
+		if err != nil {
+			return err
+		}
+		l := imagenLista{ancho: img.Rect.Dx(), alto: img.Rect.Dy()}
+		switch formato {
+		case "gif":
+			l.datos, l.mime = datos, "image/gif"
+		case "png":
+			var out bytes.Buffer
+			if err = png.Encode(&out, img); err != nil {
+				return err
+			}
+			if out.Len() <= maxPNG {
+				l.datos, l.mime = out.Bytes(), "image/png"
+				break
+			}
+			img = escalar(img, ladoEnvio)
+			fallthrough
+		default:
+			if l, err = codificar(img, calidadMiniatura); err != nil {
+				return err
+			}
+		}
+		final = &l
+		m := *final
+		if max(l.ancho, l.alto) > ladoMiniEnvio || l.mime == "image/gif" {
+			if m, err = codificar(escalar(img, ladoMiniEnvio), calidadMiniatura); err != nil {
+				return err
+			}
+		}
+		mini = &m
+		return nil
+	})
+	return final, mini, err
+}
+
+// liberarLuego devuelve la memoria al sistema cuando deja de haber imágenes que preparar,
+// en vez de esperar minutos a que lo haga Go. Se llama con el turno de las imágenes.
+func (c *Client) liberarLuego() {
+	if c.soltarLuego == nil {
+		c.soltarLuego = time.AfterFunc(3*time.Second, debug.FreeOSMemory)
 	} else {
-		err = png.Encode(&out, dst)
+		c.soltarLuego.Reset(3 * time.Second)
 	}
-	return out.Bytes(), err
 }
 
 // orientacion lee el giro (1 a 8) de los metadatos EXIF de un JPEG; 1 si no lo hay.
@@ -241,6 +339,10 @@ func (c *Client) servirImagen(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "", http.StatusBadGateway)
 		return
 	}
+	escribirImagen(w, datos)
+}
+
+func escribirImagen(w http.ResponseWriter, datos []byte) {
 	w.Header().Set("Content-Type", http.DetectContentType(datos))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")

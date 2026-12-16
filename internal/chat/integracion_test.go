@@ -68,6 +68,7 @@ type respuesta struct {
 	Escudo       int
 	Verificado   bool
 	Nombres      []string
+	Datos, Mini  []byte
 }
 
 func nuevoElement(t *testing.T) *element {
@@ -495,10 +496,131 @@ func TestContraElement(t *testing.T) {
 	probarAdjuntos(t, c, el, sala)
 	probarAdjuntos(t, c, el, abierta)
 
+	// Enviar adjuntos: los descargan y descifran las otras dos sesiones.
+	carpeta := t.TempDir()
+	fichero := func(nombre string, datos []byte) string {
+		ruta := filepath.Join(carpeta, nombre)
+		if err := os.WriteFile(ruta, datos, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return ruta
+	}
+	adjuntar := func(sala id.RoomID, rutas ...string) []Mensaje {
+		t.Helper()
+		c.Adjuntar(ctx, rutas)
+		m, err := c.EnviarAdjuntos(ctx, sala)
+		if err != nil || len(m) != len(rutas) {
+			t.Fatal("adjuntar:", err, m)
+		}
+		return m
+	}
+	copias := func() int {
+		f, _ := os.ReadDir(filepath.Join(dir, carpetaPendientes))
+		return len(f)
+	}
+	fotoEnviada := jpegGirado(t, 3000, 2000, 6)
+	recibido := func(sala id.RoomID, nombre, tipo string, cifrado bool) respuesta {
+		t.Helper()
+		var r respuesta
+		for _, u := range []string{"ana", "bea"} {
+			r = el.orden("archivo", map[string]any{"usuario": u, "sala": sala, "nombre": nombre})
+			if r.Tipo != tipo || r.Cifrado != cifrado {
+				t.Errorf("%s recibe %s: tipo %s, cifrado %v", u, nombre, r.Tipo, r.Cifrado)
+			}
+		}
+		return r
+	}
+	adjuntoPropio := func(sala id.RoomID, txn, quiere string) Mensaje {
+		t.Helper()
+		var m Mensaje
+		esperar(t, "adjunto "+quiere, func() bool {
+			ms := ultimos(t, c, sala)
+			i := slices.IndexFunc(ms, func(m Mensaje) bool { return m.Txn == txn })
+			if i >= 0 {
+				m = ms[i]
+			}
+			return i >= 0 && m.Estado == quiere && m.Adjunto != nil
+		})
+		return m
+	}
+	for i, sala := range []id.RoomID{sala, abierta} {
+		cifrada := i == 0
+		nombre := fmt.Sprintf("recibo %d.txt", i)
+		contenido := []byte("contenido del recibo")
+		ms := adjuntar(sala, fichero(fmt.Sprintf("foto %d.jpg", i), fotoEnviada), fichero(nombre, contenido))
+		mandar(sala, fmt.Sprintf("Detrás %d", i))
+		leido(sala, fmt.Sprintf("Detrás %d", i), cifrada)
+		if r := recibido(sala, nombre, "m.file", cifrada); !bytes.Equal(r.Datos, contenido) {
+			t.Errorf("el archivo no es igual: %q", r.Datos)
+		}
+		r := recibido(sala, fmt.Sprintf("foto %d.jpg", i), "m.image", cifrada)
+		for _, b := range [][]byte{r.Datos, r.Mini} {
+			img, _, err := image.Decode(bytes.NewReader(b))
+			if err != nil || bytes.Contains(b, []byte("Exif")) {
+				t.Fatal("foto enviada:", err)
+			}
+			comprobarGiro(t, img)
+		}
+		m := adjuntoPropio(sala, ms[0].Txn, EstadoEnviado)
+		var guardadas int
+		h, _ := c.backend()
+		if err := h.DB.QueryRow(ctx, "SELECT COUNT(*) FROM charla_imagen WHERE evento = $1", m.ID).Scan(&guardadas); err != nil || guardadas != 1 {
+			t.Error("no conserva la miniatura:", guardadas, err)
+		}
+		if b, err := c.Imagen(ctx, sala, m.ID, true); err != nil || len(b) == 0 {
+			t.Error("imagen propia enviada:", err)
+		}
+		if o := el.orden("orden", map[string]any{"usuario": "bea", "sala": sala, "empieza": ""}).Nombres; !slices.Equal(o[len(o)-3:], []string{fmt.Sprintf("foto %d.jpg", i), nombre, fmt.Sprintf("Detrás %d", i)}) {
+			t.Error("orden:", o[len(o)-3:])
+		}
+	}
+	if copias() != 0 {
+		t.Error("quedan copias de lo enviado:", copias())
+	}
+	if l := c.limiteSubida(ctx); l != 50<<20 {
+		t.Error("límite del servidor:", l)
+	}
+
+	// Descartar en plena subida, con el servidor sin contestar.
+	corte.poner("muda")
+	pesado := adjuntar(sala, fichero("pesado.bin", bytes.Repeat([]byte("0123456789abcdef"), 1<<18)))[0]
+	time.Sleep(time.Second)
+	antes = time.Now()
+	if err := c.Descartar(ctx, pesado.Txn); err != nil || time.Since(antes) > 2*time.Second || copias() != 0 {
+		t.Error("descartar una subida:", err, time.Since(antes), copias())
+	}
+	corte.poner("")
+
+	// Mientras se sube un archivo esperan los mensajes de su sala, no los de las demás.
+	corte.poner("cortada")
+	c.mu.Lock()
+	c.conexion = "error"
+	c.mu.Unlock()
+	lento := adjuntar(sala, fichero("lento.txt", []byte("lento")))[0]
+	mandar(sala, "Espera al archivo")
+	mandar(abierta, "No espera")
+	h, _ = c.backend()
+	if e, err := c.siguiente(ctx, h, false); err != nil || e == nil || e.RoomID != abierta {
+		t.Error("siguiente por enviar:", e, err)
+	}
+	if e, err := c.siguiente(ctx, h, true); err != nil || e == nil || e.TransactionID != lento.Txn {
+		t.Error("siguiente por subir:", e, err)
+	}
+	if m := adjuntoPropio(sala, lento.Txn, EstadoPendiente); m.Clase != "archivo" || m.Adjunto.Nombre != "lento.txt" {
+		t.Errorf("adjunto pendiente: %+v", m)
+	}
+	corte.poner("")
+	leido(sala, "Espera al archivo", true)
+	recibido(sala, "lento.txt", "m.file", true)
+
 	// Sin red: los mensajes quedan pendientes y salen al volver a abrir.
 	corte.poner("cortada")
+	imagenPendiente := adjuntar(sala, fichero("pendiente.png", pngDe(t, 900, 300, color.RGBA{0, 90, 0, 255})))[0]
 	mandar(sala, "Se queda cifrado")
 	mandar(abierta, "Se descarta", "Se queda")
+	if err := os.WriteFile(filepath.Join(dir, carpetaPendientes, "HUERFANA"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	estado(sala, "Se queda cifrado", EstadoPendiente)
 	descartado := contiene(ultimos(t, c, abierta), "Se descarta").Txn
 	if err := c.Descartar(ctx, descartado); err != nil || contiene(ultimos(t, c, abierta), "Se descarta") != nil {
@@ -518,6 +640,14 @@ func TestContraElement(t *testing.T) {
 	c = nuevo()
 	c.Start(ctx)
 	estado(sala, "Se queda cifrado", EstadoPendiente)
+	if m := adjuntoPropio(sala, imagenPendiente.Txn, EstadoPendiente); m.Clase != "imagen" {
+		t.Errorf("imagen pendiente: %+v", m)
+	} else if b, err := c.Imagen(ctx, sala, m.ID, true); err != nil || len(b) == 0 {
+		t.Error("ver una imagen sin enviar:", err)
+	}
+	if copias() != 2 {
+		t.Error("copias al reabrir:", copias())
+	}
 	corte.poner("")
 	if e := c.Estado(); e.Fase != FaseLista || e.Usuario != ana.Usuario {
 		t.Fatalf("al volver a abrir: %+v", e)
@@ -528,6 +658,7 @@ func TestContraElement(t *testing.T) {
 	}
 	enviar(sala, "Después de reabrir")
 	leido(sala, "Se queda cifrado", true)
+	recibido(sala, "pendiente.png", "m.image", true)
 	leido(abierta, "Se queda", false)
 	if contiene(todos(t, c, sala), "Descartado en pleno envío") != nil || contiene(todos(t, c, abierta), "Se descarta") != nil {
 		t.Error("se ha enviado un mensaje descartado")
@@ -542,6 +673,7 @@ func TestContraElement(t *testing.T) {
 	c.conexion = "error" // la cola no intenta nada hasta la siguiente sincronización
 	c.mu.Unlock()
 	mandar(abierta, "Escrito en claro")
+	adjuntoClaro := adjuntar(abierta, fichero("claro.txt", []byte("adjuntado antes de cifrar")))[0]
 	el.orden("cifrarSala", map[string]any{"usuario": "ana", "sala": abierta})
 	esperar(t, "sala cifrada", func() bool {
 		salas, _ = c.Salas(ctx)
@@ -552,6 +684,13 @@ func TestContraElement(t *testing.T) {
 	claro := estado(abierta, "Escrito en claro", EstadoError)
 	if err := c.Reintentar(ctx, claro.Txn); err == nil || !strings.Contains(err.Error(), "se ha cifrado") {
 		t.Error("reenvío en claro en una sala cifrada:", err)
+	}
+	adjuntoPropio(abierta, adjuntoClaro.Txn, EstadoError)
+	if copias() != 1 {
+		t.Error("ha subido en claro un archivo a una sala cifrada")
+	}
+	if err := c.Descartar(ctx, adjuntoClaro.Txn); err != nil || copias() != 0 {
+		t.Error("descartar un adjunto rechazado:", err, copias())
 	}
 	enviar(abierta, "Ahora cifrado")
 	estado(abierta, "Escrito en claro", EstadoError)
@@ -565,7 +704,8 @@ func TestContraElement(t *testing.T) {
 	}
 	// Textos largos: tres o cuatro letras salen por azar en un megabyte cifrado.
 	h, _ = c.backend()
-	sinClaro(t, dir, "Mensaje antiguo", "Bea García", "\x89PNG\r\n\x1a\n", ana.Usuario, servidor, h.Account.AccessToken)
+	c.Adjuntar(ctx, []string{fichero("bandeja.txt", []byte("sin enviar, en la bandeja"))})
+	sinClaro(t, dir, "Mensaje antiguo", "contenido del recibo", "en la bandeja", "Bea García", "\x89PNG\r\n\x1a\n", ana.Usuario, servidor, h.Account.AccessToken)
 
 	if err := c.Logout(ctx); err != nil {
 		t.Fatal(err)
@@ -585,20 +725,22 @@ func TestContraElement(t *testing.T) {
 // sinClaro comprueba que ningún fichero de la app contiene los textos dados.
 func sinClaro(t *testing.T, dir string, textos ...string) {
 	t.Helper()
-	entradas, err := os.ReadDir(dir)
-	if err != nil || len(entradas) == 0 {
-		t.Fatal("sin ficheros que comprobar:", err)
-	}
-	for _, e := range entradas {
-		datos, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err != nil {
-			t.Fatal(err)
+	n := 0
+	err := filepath.WalkDir(dir, func(ruta string, e os.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return err
 		}
+		n++
+		datos, err := os.ReadFile(ruta)
 		for _, s := range textos {
 			if strings.Contains(string(datos), s) {
 				t.Errorf("%s contiene %q en claro", e.Name(), s)
 			}
 		}
+		return err
+	})
+	if err != nil || n < 2 {
+		t.Fatal("ficheros que comprobar:", n, err)
 	}
 }
 

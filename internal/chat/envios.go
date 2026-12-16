@@ -38,31 +38,54 @@ type Envio struct {
 	Estado string    `json:"estado"`
 }
 
+// Subida avisa de cuánto se ha subido del archivo de un mensaje, en tanto por ciento.
+type Subida struct {
+	Txn   string    `json:"txn"`
+	Sala  id.RoomID `json:"sala"`
+	Parte int       `json:"parte"`
+}
+
 // cola envía los mensajes de uno en uno, en el orden en que se escribieron. Los que no
 // salen por falta de conexión siguen en la base de datos y se vuelven a intentar, también
 // después de cerrar la app.
+//
+// Los archivos se suben aparte, también de uno en uno. Mientras tanto esperan los mensajes
+// siguientes de la misma sala, pero no los de las demás.
 type cola struct {
-	aviso chan struct{}
-	fin   chan struct{}
+	fin    sync.WaitGroup
+	envio  trabajo
+	subida trabajo
 
 	mu          sync.Mutex
 	nuevos      map[string]bool // aún no ha fallado ningún intento
 	descartados map[string]bool
-	actual      string // el que se está enviando
-	desde       time.Time
-	cancelar    context.CancelFunc
-	hecho       chan struct{}
+}
+
+// trabajo es lo que hace cada uno de los dos repartidores. Los campos, salvo aviso, se
+// protegen con el mu de la cola.
+type trabajo struct {
+	aviso    chan struct{}
+	actual   string    // el mensaje que se está intentando
+	desde    time.Time // cuándo empezó o, en una subida, cuándo avanzó por última vez
+	cancelar context.CancelFunc
+	hecho    chan struct{}
 }
 
 func nuevaCola() *cola {
-	return &cola{aviso: make(chan struct{}, 1), fin: make(chan struct{}), nuevos: map[string]bool{}, descartados: map[string]bool{}}
+	return &cola{
+		envio:  trabajo{aviso: make(chan struct{}, 1)},
+		subida: trabajo{aviso: make(chan struct{}, 1)},
+		nuevos: map[string]bool{}, descartados: map[string]bool{},
+	}
 }
 
 // despertar hace que la cola mire si hay algo que enviar.
 func (q *cola) despertar() {
-	select {
-	case q.aviso <- struct{}{}:
-	default:
+	for _, t := range []*trabajo{&q.envio, &q.subida} {
+		select {
+		case t.aviso <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -70,8 +93,10 @@ func (q *cola) despertar() {
 // esperando una respuesta que no llegará: se corta para empezar de nuevo.
 func (q *cola) reconectar() {
 	q.mu.Lock()
-	if q.actual != "" && time.Since(q.desde) > intentoAtasado {
-		q.cancelar()
+	for _, t := range []*trabajo{&q.envio, &q.subida} {
+		if t.actual != "" && time.Since(t.desde) > intentoAtasado {
+			t.cancelar()
+		}
 	}
 	q.mu.Unlock()
 	q.despertar()
@@ -98,20 +123,22 @@ func (q *cola) esNuevo(txn string) bool {
 func (q *cola) descartar(txn string) {
 	q.mu.Lock()
 	q.descartados[txn] = true
-	var hecho chan struct{}
-	if q.actual == txn {
-		q.cancelar()
-		hecho = q.hecho
+	var esperar []chan struct{}
+	for _, t := range []*trabajo{&q.envio, &q.subida} {
+		if t.actual == txn {
+			t.cancelar()
+			esperar = append(esperar, t.hecho)
+		}
 	}
 	q.mu.Unlock()
-	if hecho != nil {
+	for _, hecho := range esperar {
 		<-hecho
 	}
 }
 
-// repartir atiende la cola hasta que se cancela ctx.
-func (c *Client) repartir(ctx context.Context, h *hicli.HiClient, q *cola) {
-	defer close(q.fin)
+// repartir atiende uno de los dos trabajos de la cola hasta que se cancela ctx.
+func (c *Client) repartir(ctx context.Context, h *hicli.HiClient, q *cola, t *trabajo) {
+	defer q.fin.Done()
 	var espera time.Duration
 	reloj := time.NewTimer(0)
 	<-reloj.C
@@ -119,13 +146,13 @@ func (c *Client) repartir(ctx context.Context, h *hicli.HiClient, q *cola) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-q.aviso:
+		case <-t.aviso:
 		case <-reloj.C:
 		}
 		reloj.Stop()
 		// Sin conexión no se intenta: avisa la sincronización cuando vuelve.
 		for c.conectado() && ctx.Err() == nil {
-			e, err := h.DB.Event.GetPending(ctx, hicli.SendErrorPending)
+			e, err := c.siguiente(ctx, h, t == &q.subida)
 			if err != nil {
 				if ctx.Err() == nil {
 					c.log.Add("leer mensajes pendientes: " + err.Error())
@@ -136,7 +163,7 @@ func (c *Client) repartir(ctx context.Context, h *hicli.HiClient, q *cola) {
 				espera = 0
 				break
 			}
-			if !c.intentar(ctx, h, q, e) {
+			if !c.intentar(ctx, h, q, t, e) {
 				espera = min(max(espera*2, primeraEspera), maximaEspera)
 				reloj.Reset(espera)
 				break
@@ -146,10 +173,37 @@ func (c *Client) repartir(ctx context.Context, h *hicli.HiClient, q *cola) {
 	}
 }
 
-// intentar envía un mensaje. Devuelve false si hay que volver a intentarlo más tarde.
-func (c *Client) intentar(ctx context.Context, h *hicli.HiClient, q *cola, e *database.Event) bool {
+// siguiente devuelve el mensaje pendiente más antiguo que se puede subir o enviar.
+func (c *Client) siguiente(ctx context.Context, h *hicli.HiClient, subir bool) (*database.Event, error) {
+	lista, err := h.DB.Event.GetAllUnsent(ctx)
+	if err != nil {
+		return nil, err
+	}
+	esperan := map[id.RoomID]bool{}
+	for _, e := range lista {
+		if e.SendError != hicli.SendErrorPending || esperan[e.RoomID] {
+			continue
+		}
+		if len(c.locales(contenidoAdjunto(e))) > 0 == subir {
+			return e, nil
+		}
+		esperan[e.RoomID] = !subir
+	}
+	return nil, nil
+}
+
+// intentar sube el archivo de un mensaje o lo envía. Devuelve false si hay que volver a
+// intentarlo más tarde.
+func (c *Client) intentar(ctx context.Context, h *hicli.HiClient, q *cola, t *trabajo, e *database.Event) bool {
 	txn := e.TransactionID
-	intento, cancelar := context.WithTimeout(ctx, plazoEnvio)
+	subir := t == &q.subida
+	var intento context.Context
+	var cancelar context.CancelFunc
+	if subir { // sin plazo: se corta cuando deja de avanzar
+		intento, cancelar = context.WithCancel(ctx)
+	} else {
+		intento, cancelar = context.WithTimeout(ctx, plazoEnvio)
+	}
 	defer cancelar()
 	hecho := make(chan struct{})
 	q.mu.Lock()
@@ -157,16 +211,26 @@ func (c *Client) intentar(ctx context.Context, h *hicli.HiClient, q *cola, e *da
 		q.mu.Unlock()
 		return false
 	}
-	q.actual, q.desde, q.cancelar, q.hecho = txn, time.Now(), cancelar, hecho
+	t.actual, t.desde, t.cancelar, t.hecho = txn, time.Now(), cancelar, hecho
 	q.mu.Unlock()
 	defer func() {
 		q.mu.Lock()
-		q.actual = ""
+		t.actual = ""
 		q.mu.Unlock()
 		close(hecho)
 	}()
+	provisional := e.ID
 	// Un solo intento por petición: de repetir se encarga la cola.
-	err := h.SendPending(mautrix.WithMaxRetries(h.Log.WithContext(intento), 0), e)
+	intento = mautrix.WithMaxRetries(h.Log.WithContext(intento), 0)
+	var err error
+	if subir {
+		if err = c.subirAdjunto(intento, h, q, e); err == nil {
+			q.despertar() // ya se puede enviar
+			return true
+		}
+	} else {
+		err = h.SendPending(intento, e)
+	}
 	q.marcarNuevo(txn, false)
 	envio := Envio{Txn: txn, Sala: e.RoomID, Estado: EstadoEnviado}
 	if err != nil {
@@ -178,7 +242,10 @@ func (c *Client) intentar(ctx context.Context, h *hicli.HiClient, q *cola, e *da
 				c.log.Add("anotar envío rechazado: " + err.Error())
 				envio.Estado = EstadoPendiente
 			}
+			q.despertar() // los que esperaban detrás
 		}
+	} else if _, err = h.DB.Exec(ctx, "UPDATE OR REPLACE charla_imagen SET evento = $2 WHERE evento = $1", provisional, e.ID); err != nil && ctx.Err() == nil {
+		c.log.Add("conservar miniatura: " + err.Error())
 	}
 	if ctx.Err() == nil {
 		c.avisar("envio", envio)
@@ -202,6 +269,8 @@ func temporal(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
+func sinEnviar(e *database.Event) bool { return strings.HasPrefix(e.ID.String(), "~") }
+
 func (c *Client) conectado() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -210,7 +279,7 @@ func (c *Client) conectado() bool {
 
 // estadoEnvio devuelve la situación de un mensaje propio.
 func (c *Client) estadoEnvio(e *database.Event) string {
-	if !strings.HasPrefix(e.ID.String(), "~") {
+	if !sinEnviar(e) {
 		return EstadoEnviado
 	} else if e.SendError != hicli.SendErrorPending {
 		return EstadoError
@@ -259,6 +328,7 @@ func (c *Client) Descartar(ctx context.Context, txn string) error {
 	q := c.laCola()
 	q.descartar(txn)
 	defer q.despertar()
+	descartado, _ := h.DB.Event.GetByTransactionID(ctx, txn)
 	if err = h.DB.Event.DeleteUnsent(ctx, txn); err != nil {
 		q.mu.Lock()
 		delete(q.descartados, txn)
@@ -267,6 +337,10 @@ func (c *Client) Descartar(ctx context.Context, txn string) error {
 	}
 	if e, err := h.DB.Event.GetByTransactionID(ctx, txn); err == nil && e != nil {
 		return errors.New("el mensaje ya se ha enviado")
+	}
+	if descartado != nil {
+		c.borrarLocales(contenidoAdjunto(descartado))
+		_, _ = h.DB.Exec(ctx, "DELETE FROM charla_imagen WHERE evento = $1", descartado.ID)
 	}
 	return nil
 }

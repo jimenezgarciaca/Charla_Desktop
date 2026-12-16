@@ -78,6 +78,9 @@ type Client struct {
 	imagenes    chan struct{}
 	descargas   chan struct{}
 	soltarLuego *time.Timer
+
+	bandeja bandeja
+	limite  int64 // lo que admite el servidor por archivo; 0 si no se sabe
 }
 
 // New crea el cliente. avisar recibe "estado" (Estado) y "cambio" (Cambio).
@@ -220,11 +223,14 @@ func (c *Client) abrir(ctx context.Context, claves secret.Keys) error {
 		return err
 	}
 	c.avatares.olvidar()
+	c.limpiarPendientes(ctx, h)
 	c.mu.Lock()
 	c.h, c.db, c.conexion = h, db, ""
 	reparto, pararCola := context.WithCancel(context.WithoutCancel(ctx))
 	c.cola, c.pararCola = nuevaCola(), pararCola
-	go c.repartir(reparto, h, c.cola)
+	c.cola.fin.Add(2)
+	go c.repartir(reparto, h, c.cola, &c.cola.envio)
+	go c.repartir(reparto, h, c.cola, &c.cola.subida)
 	c.mu.Unlock()
 	return nil
 }
@@ -233,12 +239,13 @@ func (c *Client) abrir(ctx context.Context, claves secret.Keys) error {
 func (c *Client) cerrar() {
 	c.mu.Lock()
 	h, db, parar, q, pararCola := c.h, c.db, c.parar, c.cola, c.pararCola
-	c.h, c.db, c.parar, c.conexion, c.cola = nil, nil, nil, "", nil
+	c.h, c.db, c.parar, c.conexion, c.cola, c.limite = nil, nil, nil, "", nil, 0
 	c.mu.Unlock()
 	if q != nil {
 		pararCola()
-		<-q.fin
+		q.fin.Wait()
 	}
+	c.VaciarBandeja()
 	if parar != nil {
 		parar()
 	}
@@ -254,6 +261,9 @@ func (c *Client) cerrar() {
 // borrar elimina los datos locales y sus claves.
 func (c *Client) borrar() {
 	c.cerrar()
+	if err := os.RemoveAll(filepath.Join(c.dir, carpetaPendientes)); err != nil {
+		c.log.Add("no se pudo borrar un fichero de datos")
+	}
 	for _, sufijo := range []string{"", "-wal", "-shm", "-journal"} {
 		if err := os.Remove(c.ruta() + sufijo); err != nil && !errors.Is(err, os.ErrNotExist) {
 			c.log.Add("no se pudo borrar un fichero de datos")

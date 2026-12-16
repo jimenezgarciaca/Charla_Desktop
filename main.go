@@ -30,15 +30,14 @@ func main() {
 		MinHeight: 480,
 		AssetServer: &assetserver.Options{
 			Assets:  assets,
-			Handler: app, // fotos de salas y personas
+			Handler: app, // fotos e imágenes
 		},
 		BackgroundColour:         &options.RGBA{R: 254, G: 247, B: 255, A: 255},
 		EnableDefaultContextMenu: true, // copiar y pegar con el botón derecho
 		OnStartup:                app.startup,
 		OnShutdown:               app.shutdown,
 		Bind:                     []any{app},
-		// Soltar un fichero en la ventana no debe abrirlo en ella.
-		DragAndDrop: &options.DragAndDrop{DisableWebViewDrop: true},
+		DragAndDrop:              &options.DragAndDrop{EnableFileDrop: true},
 		// Una sola ventana: dos procesos no pueden compartir los datos cifrados.
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId:               "io.github.jimenezgarciaca.charla-desktop",

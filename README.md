@@ -2,7 +2,7 @@
 
 Cliente de escritorio para [Matrix](https://matrix.org), sencillo y ligero, para Linux y Windows. Es el compañero de [Charla](https://github.com/jimenezgarciaca/Matrix-app) para Android.
 
-Envía y recibe texto cifrado de extremo a extremo, con verificación mediante la clave de recuperación, historial, fotos de perfil, marca de leído y buscador de salas. Muestra imágenes, abre y guarda archivos y avisa de los mensajes nuevos mientras está abierto. Todavía no envía imágenes ni archivos, ni responde o edita mensajes.
+Envía y recibe texto cifrado de extremo a extremo, con verificación mediante la clave de recuperación, historial, fotos de perfil, marca de leído y buscador de salas. Envía y muestra imágenes, envía, abre y guarda archivos y avisa de los mensajes nuevos mientras está abierto. Todavía no responde ni edita mensajes.
 
 ## Descarga
 
@@ -16,7 +16,9 @@ Binarios en la release `ultima`: `charla-desktop-linux-amd64` y `charla-desktop-
 
 Los mensajes, las fotos de perfil, las claves y el token de acceso se guardan en una base de datos cifrada con ChaCha20-Poly1305. La clave es aleatoria y está en el llavero del sistema. La contraseña no se guarda. Cerrar sesión lo borra todo.
 
-Dos excepciones: «Abrir» un archivo deja una copia sin cifrar hasta que se cierra la app, y los avisos los guarda el propio sistema.
+Los adjuntos que esperan a enviarse se guardan cifrados y se borran al enviarlos o descartarlos. Las fotos JPEG, PNG y WebP se envían sin ubicación ni datos de la cámara; los GIF y los demás archivos, vídeos incluidos, conservan los suyos.
+
+Dos excepciones al cifrado: «Abrir» un archivo deja una copia sin cifrar hasta que se cierra la app, y los avisos los guarda el propio sistema.
 
 ## Compilación
 

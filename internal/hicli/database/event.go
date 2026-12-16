@@ -39,7 +39,8 @@ const (
 	getEventByTransactionID = getEventBaseQuery + `WHERE transaction_id = $1`
 	getUnsentEvents         = getEventBaseQuery + `WHERE room_id = $1 AND substr(event_id, 1, 1) = '~' AND relation_type IS NOT 'm.replace' ORDER BY rowid`
 	// '~' encabeza los identificadores provisionales; así se usa el índice.
-	getPendingEvent                  = getEventBaseQuery + `WHERE event_id >= '~' AND send_error = $1 ORDER BY rowid LIMIT 1`
+	getAllUnsentEvents               = getEventBaseQuery + `WHERE event_id >= '~' ORDER BY rowid`
+	updateUnsentContentQuery         = `UPDATE event SET content = $2, decrypted = $3 WHERE rowid = $1 AND event_id >= '~'`
 	deleteUnsentEvent                = `DELETE FROM event WHERE transaction_id = $1 AND substr(event_id, 1, 1) = '~'`
 	getFailedEventsByMegolmSessionID = getEventBaseQuery + `
 		WHERE room_id = $1 AND megolm_session_id = $2 AND decryption_error IS NOT NULL
@@ -147,9 +148,15 @@ func (eq *EventQuery) GetUnsent(ctx context.Context, roomID id.RoomID) ([]*Event
 	return eq.QueryMany(ctx, getUnsentEvents, roomID)
 }
 
-// GetPending devuelve el mensaje más antiguo, de cualquier sala, cuyo estado es el dado.
-func (eq *EventQuery) GetPending(ctx context.Context, sendError string) (*Event, error) {
-	return eq.QueryOne(ctx, getPendingEvent, sendError)
+// GetAllUnsent devuelve los mensajes de todas las salas que no han llegado al servidor, del
+// más antiguo al más reciente.
+func (eq *EventQuery) GetAllUnsent(ctx context.Context) ([]*Event, error) {
+	return eq.QueryMany(ctx, getAllUnsentEvents)
+}
+
+// UpdateUnsentContent cambia el contenido de un mensaje que no ha llegado al servidor.
+func (eq *EventQuery) UpdateUnsentContent(ctx context.Context, evt *Event) error {
+	return eq.Exec(ctx, updateUnsentContentQuery, evt.RowID, unsafeJSONString(evt.Content), unsafeJSONString(evt.Decrypted))
 }
 
 // DeleteUnsent borra un mensaje que no ha llegado al servidor. Uno enviado no se toca.

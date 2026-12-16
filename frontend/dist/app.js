@@ -6,6 +6,8 @@ const api = window.go.main.App;
 const $ = (id) => document.getElementById(id);
 const pantallas = ["cargando", "inicio", "verificar", "bloqueada", "lista"];
 
+let adjuntos = { elementos: [], preparando: 0, error: "" }; // lo que se enviará con el siguiente mensaje
+
 const s = {
   salas: [],
   sala: null,        // sala abierta
@@ -114,6 +116,12 @@ function imagen(url) {
     p.catch(() => imagenes.delete(url));
   }
   return imagenes.get(url);
+}
+function conservarImagen(antes, ahora) {
+  const p = imagenes.get(antes);
+  if (!p) return;
+  imagenes.delete(antes);
+  imagenes.set(ahora, p);
 }
 function olvidarImagenes() {
   for (const p of imagenes.values()) p.then((u) => URL.revokeObjectURL(u), () => {});
@@ -342,6 +350,7 @@ function cerrarSala() {
   for (const i of ["c-cabecera", "redactar", "bajar", "barra"]) $(i).hidden = true;
   $("vacio").hidden = false;
   $("texto").value = "";
+  if (adjuntos.elementos.length || adjuntos.preparando || adjuntos.error) api.VaciarBandeja();
   viendo();
   vigia.disconnect();
   columna.replaceChildren();
@@ -350,8 +359,8 @@ function cerrarSala() {
 
 async function abrirSala(r) {
   if (s.sala?.id === r.id) return;
-  const borrador = $("texto").value.trim();
-  if (borrador && !await dialogo("Hay un mensaje sin enviar", "Si cambias de sala se pierde lo que has escrito.", { si: "Cambiar de sala", no: "Seguir aquí" })) return;
+  const borrador = $("texto").value.trim() || adjuntos.elementos.length || adjuntos.preparando;
+  if (borrador && !await dialogo("Hay un mensaje sin enviar", "Si cambias de sala se pierde lo que has escrito o adjuntado.", { si: "Cambiar de sala", no: "Seguir aquí" })) return;
   cerrarSala();
   s.sala = r;
   pintarCabecera();
@@ -439,14 +448,30 @@ function icono(id) {
   return n;
 }
 
+// Un mensaje sin enviar todavía no está en el servidor: no hay nada que abrir ni guardar.
+const local = (m) => m.id.startsWith("~");
+const subidas = new Map(); // tanto por ciento subido de cada adjunto propio
+
+function progreso(m) {
+  const n = el("span", "subida"), parte = subidas.get(m.txn) ?? 0;
+  n.setAttribute("role", "progressbar");
+  n.setAttribute("aria-label", `Subiendo ${m.adjunto.nombre}`);
+  n.setAttribute("aria-valuenow", String(parte));
+  const b = el("span");
+  b.style.width = parte + "%";
+  n.append(b);
+  return n;
+}
+
 function archivo(m, ...otros) {
-  const n = el("div", "doc"), datos = el("span", "datos");
+  const n = el("div", "doc" + (local(m) ? " sinbotones" : "")), datos = el("span", "datos");
   const nombre = el("span", "nombre", m.adjunto.nombre);
   nombre.title = m.adjunto.nombre;
   datos.append(nombre, el("span", "tam", tamano(m.adjunto.tam)));
   const marca = el("span", "marca");
   marca.append(icono("#i-informe"));
-  n.append(marca, datos, botonesArchivo(m, ...otros));
+  n.append(marca, datos);
+  if (!local(m)) n.append(botonesArchivo(m, ...otros));
   return n;
 }
 
@@ -514,12 +539,16 @@ function recuperar() {
 // --- Visor
 
 let vista = "", vez = 0;
-async function ver(m) {
-  const esta = ++vez;
-  const sala = s.sala.id, url = rutaImagen(m), d = $("visor"), i = $("v-imagen");
-  $("v-nombre").textContent = m.adjunto.nombre;
-  $("v-guardar").onclick = () => guardar(sala, m.id).catch((e) => nota(error(e)));
-  i.alt = m.adjunto.nombre;
+function ver(m) {
+  const sala = s.sala.id;
+  verImagen(rutaImagen(m), m.adjunto.nombre, local(m) ? null : () => guardar(sala, m.id).catch((e) => nota(error(e))));
+}
+async function verImagen(url, nombre, alGuardar) {
+  const esta = ++vez, d = $("visor"), i = $("v-imagen");
+  $("v-nombre").textContent = nombre;
+  $("v-guardar").hidden = !alGuardar;
+  $("v-guardar").onclick = alGuardar;
+  i.alt = nombre;
   i.classList.remove("ampliada");
   i.removeAttribute("src");
   $("v-nota").textContent = "Cargando…";
@@ -553,9 +582,10 @@ $("v-hoja").onclick = (ev) => { if (ev.target === $("v-hoja")) $("visor").close(
 
 function burbuja(m, primero) {
   const fallido = m.estado === "error", espera = m.estado === "pendiente";
-  const fila = el("div", ["fila", m.clase, m.propio && "propio", primero && "primero", fallido && "fallido", espera && "espera", m.estado === "enviando" && "enviando", m.editado && "editado", m.adjunto && !m.texto && "sinpie"].filter(Boolean).join(" "));
+  const subiendo = m.estado === "enviando" && m.adjunto;
+  const fila = el("div", ["fila", m.clase, m.propio && "propio", primero && "primero", fallido && "fallido", espera && "espera", subiendo && "subiendo", m.estado === "enviando" && "enviando", m.editado && "editado", m.adjunto && !m.texto && "sinpie"].filter(Boolean).join(" "));
   if (!m.propio) fila.append(primero ? avatar({ nombre: m.autor, color: m.color, url: m.avatar, chico: true }) : el("span", "hueco"));
-  if ((fallido || espera) && m.txn) {
+  if ((fallido || espera || subiendo) && m.txn) {
     const accion = (nombre, f) => {
       const b = el("button", "accion", nombre);
       b.type = "button";
@@ -580,10 +610,14 @@ function burbuja(m, primero) {
     a.title = m.autorID; // dos personas pueden usar el mismo nombre
     b.append(a);
   }
-  if (m.adjunto) b.append(adjunto(m));
+  if (m.adjunto) {
+    const a = adjunto(m);
+    b.append(a);
+    if (subiendo) (a.classList.contains("doc") ? a : b).append(progreso(m));
+  }
   const cuerpo = el("span", "cuerpo");
   cuerpo.append(m.clase === "texto" || m.adjunto ? conEnlaces(m.texto) : m.texto);
-  const pie = fallido ? "Sin enviar" : espera ? "Pendiente de enviar" : (m.editado ? "editado · " : "") + fHora.format(m.hora) + (m.estado === "enviando" ? " · enviando" : "");
+  const pie = fallido ? "Sin enviar" : espera ? "Pendiente de enviar" : (m.editado ? "editado · " : "") + fHora.format(m.hora) + (m.estado === "enviando" ? (subiendo && subidas.has(m.txn) ? ` · enviando ${subidas.get(m.txn)} %` : " · enviando") : "");
   b.append(cuerpo, el("span", "pie", pie));
   fila.append(b);
   return fila;
@@ -659,6 +693,8 @@ function unir(lista) {
     const viejo = hay.get(clave(m)) ?? hay.get(m.id);
     if (!viejo) { nuevos.push(m); continue; }
     if (["texto", "clase", "estado", "editado", "id", "autor", "avatar"].some((k) => viejo[k] !== m[k])) {
+      // Al llegar al servidor cambia de identificador, pero la imagen es la misma.
+      if (viejo.adjunto && viejo.id !== m.id) conservarImagen(rutaImagen(viejo), rutaImagen(m));
       Object.assign(viejo, m);
       repintar(viejo);
     }
@@ -747,7 +783,7 @@ function ajustar() {
   t.style.height = "48px";
   t.style.height = Math.min(Math.max(t.scrollHeight, 48), 174) + "px";
 }
-$("texto").addEventListener("input", ajustar);
+$("texto").addEventListener("input", () => { ajustar(); $("b-fallo").hidden = true; });
 $("texto").addEventListener("keydown", (ev) => {
   // isComposing: una tilde o un carácter a medio escribir no envía el mensaje.
   if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
@@ -757,27 +793,146 @@ $("texto").addEventListener("keydown", (ev) => {
 });
 $("redactar").addEventListener("submit", async (ev) => {
   ev.preventDefault();
-  const texto = $("texto").value;
-  if (!texto.trim() || !s.sala) return;
-  const turno = s.turno;
+  const texto = $("texto").value, hayAdjuntos = adjuntos.elementos.length > 0;
+  if (!s.sala || !texto.trim() && !hayAdjuntos) return;
+  if (adjuntos.preparando) { nota("Espera a que se preparen los archivos"); return; }
+  const turno = s.turno, sala = s.sala.id;
   $("texto").value = "";
   ajustar();
   try {
-    const m = await api.Enviar(s.sala.id, texto);
-    if (turno !== s.turno) return;
-    m.estado = avisados.get(m.txn) ?? m.estado; // el aviso puede llegar antes que esta respuesta
-    if (!s.mensajes.some((x) => clave(x) === clave(m))) {
-      columna.append(tramo([m], s.mensajes.at(-1)));
-      s.mensajes.push(m);
-    }
-    alFinal();
+    // El texto va detrás, como un mensaje aparte: así se lee en cualquier cliente.
+    if (hayAdjuntos) pintarEnviados(turno, await api.EnviarAdjuntos(sala));
+    if (texto.trim()) pintarEnviados(turno, [await api.Enviar(sala, texto)]);
   } catch (e) {
     if (turno === s.turno && !$("texto").value) { $("texto").value = texto; ajustar(); }
     nota(error(e));
   }
 });
 
+function pintarEnviados(turno, lista) {
+  if (turno !== s.turno) return;
+  for (const m of lista) {
+    m.estado = avisados.get(m.txn) ?? m.estado; // el aviso puede llegar antes que esta respuesta
+    if (s.mensajes.some((x) => clave(x) === clave(m))) continue;
+    columna.append(tramo([m], s.mensajes.at(-1)));
+    s.mensajes.push(m);
+  }
+  alFinal();
+}
+
+// --- Adjuntar. La bandeja la lleva Go; aquí solo se dibuja.
+
+function pintarBandeja(b) {
+  if (!s.sala && b.elementos.length) { api.VaciarBandeja(); return; }
+  const pegado = cercaDelFinal();
+  adjuntos = b;
+  $("b-fallo").hidden = !b.error;
+  $("b-fallo").querySelector("span").textContent = b.error;
+  const nodos = b.elementos.map((p) => {
+    const n = el("div", p.clase === "imagen" ? "" : "suelto"), url = `/bandeja?id=${p.id}`;
+    n.title = p.nombre;
+    if (p.clase === "imagen") {
+      const v = el("button", "ver"), i = el("img");
+      v.type = "button";
+      v.setAttribute("aria-label", `Ver ${p.nombre}`);
+      v.onclick = () => verImagen(url, p.nombre, null);
+      i.alt = "";
+      i.draggable = false;
+      i.src = url;
+      v.append(i);
+      n.append(v);
+    } else {
+      const marca = el("span", "marca"), datos = el("span", "datos");
+      marca.append(icono("#i-informe"));
+      datos.append(el("span", "nombre", p.nombre), el("span", "tam", tamano(p.tam)));
+      n.append(marca, datos);
+    }
+    const q = el("button", "quitar"), x = el("span");
+    q.type = "button";
+    q.setAttribute("aria-label", `Quitar ${p.nombre}`);
+    q.onclick = () => { api.QuitarAdjunto(p.id); $("texto").focus(); };
+    x.append(icono("#i-cerrar"));
+    q.append(x);
+    n.append(q);
+    return n;
+  });
+  if (b.preparando) nodos.push(el("div", "preparando", "Preparando…"));
+  $("bandeja").replaceChildren(...nodos);
+  $("bandeja").hidden = !nodos.length;
+  $("bandeja").scrollTop = $("bandeja").scrollHeight;
+  if (pegado) alFinal();
+}
+
+$("adjuntar").onclick = async () => {
+  $("adjuntar").disabled = true; // un solo diálogo a la vez
+  try { await api.ElegirAdjuntos(); } catch (e) { nota(error(e)); }
+  $("adjuntar").disabled = false;
+  $("texto").focus();
+};
+
+// Pegar una imagen o un archivo copiados. Si además hay texto, como al copiar de una hoja
+// de cálculo, se pega el texto.
+document.addEventListener("paste", (ev) => {
+  const ficheros = [...(ev.clipboardData?.files ?? [])];
+  if (!s.sala || !ficheros.length || document.querySelector("dialog[open]") || ev.clipboardData.getData("text/plain")) return;
+  ev.preventDefault();
+  for (const f of ficheros) {
+    const r = new FileReader();
+    r.onload = () => api.PegarAdjunto(f.name, r.result.slice(r.result.indexOf(",") + 1));
+    r.onerror = () => nota("No se ha podido leer el portapapeles");
+    r.readAsDataURL(f);
+  }
+  $("texto").focus();
+});
+
+// En Linux el motor web no entrega ni las imágenes ni los ficheros copiados: se los pide a Go.
+let enLinux = false;
+window.runtime.Environment().then((e) => { enLinux = e.platform === "linux"; });
+$("texto").addEventListener("keydown", async (ev) => {
+  if (!enLinux || !s.sala || ev.repeat) return;
+  const pega = ev.ctrlKey && !ev.altKey && ev.key.toLowerCase() === "v" || ev.shiftKey && !ev.ctrlKey && ev.key === "Insert";
+  if (!pega) return;
+  ev.preventDefault();
+  const texto = await api.PegarDelSistema();
+  if (texto && document.activeElement === $("texto")) document.execCommand("insertText", false, texto); // se puede deshacer
+});
+
+// Arrastrar. Wails entrega las rutas a Go; esto solo enseña dónde se puede soltar.
+window.runtime.OnFileDrop(() => {}, false);
+const traeFicheros = (ev) => [...(ev.dataTransfer?.types ?? [])].some((t) => t === "Files" || t === "text/uri-list");
+let quieto = null;
+function dejarDeSoltar() { clearTimeout(quieto); $("soltar").hidden = true; }
+window.addEventListener("dragover", (ev) => {
+  if (!traeFicheros(ev)) return;
+  ev.preventDefault();
+  const si = s.sala && !document.querySelector("dialog[open]");
+  ev.dataTransfer.dropEffect = si ? "copy" : "none";
+  if (!si) return;
+  $("soltar").querySelector("p").textContent = `Suelta para adjuntar en ${s.sala.nombre}`;
+  $("soltar").hidden = false;
+  clearTimeout(quieto);
+  quieto = setTimeout(dejarDeSoltar, 1500); // por si no llega el aviso de que se ha ido
+});
+window.addEventListener("dragleave", (ev) => { if (!ev.relatedTarget) dejarDeSoltar(); });
+window.addEventListener("drop", (ev) => {
+  dejarDeSoltar();
+  // Sin esto la ventana abre lo que se suelta y la app desaparece. Wails solo lo evita
+  // cuando el tipo es «Files», y en Linux los ficheros llegan como «text/uri-list».
+  if (traeFicheros(ev) || ev.target !== $("texto")) ev.preventDefault();
+});
+
 // --- Arranque
+
+window.runtime.EventsOn("bandeja", (b) => { dejarDeSoltar(); pintarBandeja(b); });
+window.runtime.EventsOn("subida", (e) => {
+  subidas.set(e.txn, e.parte);
+  const m = s.mensajes.find((x) => x.txn === e.txn), n = m && nodos.get(m);
+  const barra = n?.querySelector(".subida");
+  if (!barra) return;
+  barra.setAttribute("aria-valuenow", String(e.parte));
+  barra.firstElementChild.style.width = e.parte + "%";
+  n.querySelector(".pie").textContent = `${fHora.format(m.hora)} · enviando ${e.parte} %`;
+});
 
 window.runtime.EventsOn("estado", pintarEstado);
 window.runtime.EventsOn("abrir", async (id) => { // aviso pulsado
@@ -794,6 +949,7 @@ window.runtime.EventsOn("cambio", (c) => {
 });
 window.runtime.EventsOn("envio", (e) => {
   avisados.set(e.txn, e.estado);
+  subidas.delete(e.txn);
   const m = s.mensajes.find((x) => x.txn && x.txn === e.txn);
   if (!m) return;
   const estado = e.estado;
