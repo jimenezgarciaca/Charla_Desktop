@@ -1,0 +1,5 @@
+/dist/
+/.sqlite/
+/prueba/node_modules/
+*.syso
+smoke.log

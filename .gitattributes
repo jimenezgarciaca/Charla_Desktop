@@ -1,0 +1,3 @@
+# LF en todos los sistemas: los runners de Windows convierten a CRLF al hacer checkout.
+* text=auto eol=lf
+*.png binary
