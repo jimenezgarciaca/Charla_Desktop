@@ -466,6 +466,24 @@ func TestContraElement(t *testing.T) {
 		t.Error("avisos de más:", n)
 	}
 	c.Viendo("")
+	// Los mensajes de bots cuentan como no leídos, pero solo avisan si lo dice la cuenta.
+	bot := func(texto string) {
+		el.orden("enviarBot", map[string]any{"usuario": "bea", "sala": sala, "texto": texto})
+		esperar(t, "mensaje del bot", func() bool { return contiene(ultimos(t, c, sala), texto) != nil })
+	}
+	bot("Estado: bien")
+	salas, _ = c.Salas(ctx)
+	if n, i := vaciar(), slices.IndexFunc(salas, func(s Sala) bool { return s.ID == sala }); n != 0 || salas[i].NoLeidos == 0 {
+		t.Error("bot sin la regla:", n, salas[i].NoLeidos)
+	}
+	el.orden("avisarDeBots", map[string]any{"usuario": "ana", "si": true})
+	time.Sleep(2 * time.Second)
+	bot("Estado: regular")
+	if a := aviso(sala); a.Texto != "Bea García: Estado: regular" {
+		t.Errorf("aviso del bot: %+v", a)
+	}
+	vaciar()
+
 	// Tras un corte llegan juntos.
 	corte.poner("cortada")
 	el.orden("enviar", map[string]any{"usuario": "bea", "sala": sala, "textos": []string{"Junto 1", "Junto 2", "Junto 3"}})

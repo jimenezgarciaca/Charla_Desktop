@@ -96,6 +96,15 @@ const ordenes = {
     const t = clientes[usuario].getRoom(sala).getLiveTimeline().getEvents().map((x) => x.getContent()?.body ?? "");
     return { nombres: t.filter((x) => x.startsWith(empieza)) };
   },
+  // Como escriben los bots: por defecto, las reglas de la cuenta no avisan de ello.
+  async enviarBot({ usuario, sala, texto }) {
+    await clientes[usuario].sendNotice(sala, texto);
+    return {};
+  },
+  async avisarDeBots({ usuario, si }) {
+    await clientes[usuario].setPushRuleEnabled("global", "override", ".m.rule.suppress_notices", !si);
+    return {};
+  },
   async borrarUltimo({ usuario, sala }) {
     const c = clientes[usuario];
     const e = c.getRoom(sala).getLiveTimeline().getEvents().findLast((x) => x.getSender() === c.getUserId() && x.getId().startsWith("$"));
