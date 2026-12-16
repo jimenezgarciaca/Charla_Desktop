@@ -121,7 +121,7 @@ func todos(t *testing.T, c *Client, sala id.RoomID) []Mensaje {
 			t.Fatal(err)
 		}
 		r = append(slices.Clone(p.Mensajes), r...)
-		if !p.HayMas || p.Siguiente == antes {
+		if !p.HayMas {
 			return r
 		}
 		antes = p.Siguiente

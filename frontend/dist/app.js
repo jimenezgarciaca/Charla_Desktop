@@ -240,9 +240,8 @@ async function anteriores(limite) {
   try {
     const p = await api.Mensajes(s.sala.id, s.siguiente, limite);
     if (turno !== s.turno) return false;
-    const avanza = p.siguiente !== s.siguiente;
     s.siguiente = p.siguiente;
-    s.hayMas = p.hayMas && avanza;
+    s.hayMas = p.hayMas;
     const vistos = new Set(s.mensajes.map(clave));
     const nuevos = p.mensajes.filter((m) => !vistos.has(clave(m)));
     // Se conserva la posición: lo que se estaba leyendo no se mueve.

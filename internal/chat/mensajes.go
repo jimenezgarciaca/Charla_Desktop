@@ -97,9 +97,31 @@ func (c *Client) Salas(ctx context.Context) ([]Sala, error) {
 	return salas, nil
 }
 
+// maxPaginas limita cuántas páginas seguidas sin mensajes se recorren de una vez.
+const maxPaginas = 10
+
 // Mensajes devuelve hasta limite mensajes anteriores a la posición dada (0 = los
 // últimos). Si no quedan en local, los pide al servidor.
 func (c *Client) Mensajes(ctx context.Context, sala id.RoomID, antes int64, limite int) (*Pagina, error) {
+	return saltarVacias(antes, func(antes int64) (*Pagina, error) {
+		return c.pagina(ctx, sala, antes, limite)
+	})
+}
+
+// saltarVacias sigue pidiendo hasta encontrar algún mensaje o el principio de la sala.
+// Una página sin mensajes no es el final: puede traer solo cambios de la sala, y el
+// servidor puede devolverla vacía aunque quede historial anterior.
+func saltarVacias(antes int64, pedir func(antes int64) (*Pagina, error)) (*Pagina, error) {
+	for i := 1; ; i++ {
+		p, err := pedir(antes)
+		if err != nil || len(p.Mensajes) > 0 || !p.HayMas || i == maxPaginas {
+			return p, err
+		}
+		antes = p.Siguiente
+	}
+}
+
+func (c *Client) pagina(ctx context.Context, sala id.RoomID, antes int64, limite int) (*Pagina, error) {
 	h, err := c.backend()
 	if err != nil {
 		return nil, err
