@@ -196,7 +196,41 @@ func TestContraElement(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "datos")
 	claves := &memoria{}
 	var log diag.Log
-	nuevo := func() *Client { return New(dir, claves, &log, func(string, any) {}) }
+	avisos := make(chan any, 100)
+	nuevo := func() *Client {
+		return New(dir, claves, &log, func(_ string, d any) {
+			switch d.(type) {
+			case Aviso, SinAviso:
+				avisos <- d
+			}
+		})
+	}
+	// aviso devuelve los avisos que llegan hasta el de la sala dada.
+	aviso := func(sala id.RoomID) Aviso {
+		t.Helper()
+		for plazo := time.After(30 * time.Second); ; {
+			select {
+			case d := <-avisos:
+				if a, ok := d.(Aviso); ok && a.Sala == sala {
+					return a
+				}
+			case <-plazo:
+				t.Fatal("sin aviso")
+			}
+		}
+	}
+	vaciar := func() (n int) {
+		for time.Sleep(time.Second); ; n++ {
+			select {
+			case d := <-avisos:
+				if _, ok := d.(Aviso); !ok {
+					n--
+				}
+			default:
+				return n
+			}
+		}
+	}
 	c := nuevo()
 	c.Start(ctx)
 	if f := c.Estado().Fase; f != FaseInicio {
@@ -407,6 +441,57 @@ func TestContraElement(t *testing.T) {
 	el.orden("enviar", map[string]any{"usuario": "bea", "sala": sala, "textos": []string{"Respuesta de bea"}})
 	esperar(t, "mensaje de bea", func() bool { return contiene(todos(t, c, sala), "Respuesta de bea") != nil })
 
+	// Avisos: uno por sala, con el último texto; no avisa de la sala que se está viendo ni
+	// de lo que se envía desde otra sesión propia.
+	vaciar()
+	mandaBea := func(sala id.RoomID, textos ...string) {
+		el.orden("enviar", map[string]any{"usuario": "bea", "sala": sala, "textos": textos})
+		esperar(t, "mensaje de bea", func() bool { return contiene(ultimos(t, c, sala), textos[len(textos)-1]) != nil })
+	}
+	mandaBea(sala, "¿Me <b>avisas</b>?")
+	if a := aviso(sala); a.Titulo != "Sala cifrada" || a.Texto != "Bea García: ¿Me <b>avisas</b>?" || !a.Sonido {
+		t.Errorf("aviso: %+v", a)
+	}
+	if err := c.MarcarLeido(ctx, sala, contiene(ultimos(t, c, sala), "¿Me <b>avisas</b>?").ID); err != nil {
+		t.Fatal(err)
+	}
+	esperar(t, "aviso retirado", func() bool {
+		d, _ := (<-avisos).(SinAviso)
+		return d.Sala == sala
+	})
+	c.Viendo(sala)
+	mandaBea(sala, "Delante")
+	el.orden("enviar", map[string]any{"usuario": "ana", "sala": abierta, "textos": []string{"Desde otra sesión mía"}})
+	if n := vaciar(); n != 0 {
+		t.Error("avisos de más:", n)
+	}
+	c.Viendo("")
+	// Los mensajes de bots cuentan como no leídos, pero solo avisan si lo dice la cuenta.
+	bot := func(texto string) {
+		el.orden("enviarBot", map[string]any{"usuario": "bea", "sala": sala, "texto": texto})
+		esperar(t, "mensaje del bot", func() bool { return contiene(ultimos(t, c, sala), texto) != nil })
+	}
+	bot("Estado: bien")
+	salas, _ = c.Salas(ctx)
+	if n, i := vaciar(), slices.IndexFunc(salas, func(s Sala) bool { return s.ID == sala }); n != 0 || salas[i].NoLeidos == 0 {
+		t.Error("bot sin la regla:", n, salas[i].NoLeidos)
+	}
+	el.orden("avisarDeBots", map[string]any{"usuario": "ana", "si": true})
+	time.Sleep(2 * time.Second)
+	bot("Estado: regular")
+	if a := aviso(sala); a.Texto != "Bea García: Estado: regular" {
+		t.Errorf("aviso del bot: %+v", a)
+	}
+	vaciar()
+
+	// Tras un corte llegan juntos.
+	corte.poner("cortada")
+	el.orden("enviar", map[string]any{"usuario": "bea", "sala": sala, "textos": []string{"Junto 1", "Junto 2", "Junto 3"}})
+	corte.poner("")
+	if a := aviso(sala); a.Texto != "3 mensajes nuevos. Bea García: Junto 3" {
+		t.Errorf("aviso tras el corte: %+v", a)
+	}
+
 	probarAdjuntos(t, c, el, sala)
 	probarAdjuntos(t, c, el, abierta)
 
@@ -425,6 +510,7 @@ func TestContraElement(t *testing.T) {
 		t.Error("no hay copias abiertas: la comprobación siguiente no sirve")
 	}
 	c.Stop()
+	vaciar()
 	if _, err := os.Stat(filepath.Join(dir, carpetaAbiertos)); !os.IsNotExist(err) {
 		t.Error("quedan copias sin cifrar al cerrar la app")
 	}
@@ -437,6 +523,9 @@ func TestContraElement(t *testing.T) {
 		t.Fatalf("al volver a abrir: %+v", e)
 	}
 	esperar(t, "mensaje recibido con la app cerrada", func() bool { return contiene(todos(t, c, sala), "Con la app cerrada") != nil })
+	if n := vaciar(); n != 0 {
+		t.Error("avisa al abrir la app de lo que ya estaba:", n)
+	}
 	enviar(sala, "Después de reabrir")
 	leido(sala, "Se queda cifrado", true)
 	leido(abierta, "Se queda", false)

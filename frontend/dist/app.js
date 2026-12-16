@@ -342,6 +342,7 @@ function cerrarSala() {
   for (const i of ["c-cabecera", "redactar", "bajar", "barra"]) $(i).hidden = true;
   $("vacio").hidden = false;
   $("texto").value = "";
+  viendo();
   vigia.disconnect();
   columna.replaceChildren();
   olvidarImagenes();
@@ -356,6 +357,7 @@ async function abrirSala(r) {
   pintarCabecera();
   $("c-cabecera").hidden = $("redactar").hidden = false;
   $("vacio").hidden = true;
+  viendo();
   ajustar();
   pintarSalas();
   await anteriores(50);
@@ -710,7 +712,17 @@ function marcarLeido() {
   api.MarcarLeido(sala, m.id).catch(() => { if (s.leidos.get(sala) === m.id) s.leidos.delete(sala); });
   pintarSalas();
 }
-window.addEventListener("focus", marcarLeido);
+window.addEventListener("focus", () => { marcarLeido(); viendo(); });
+window.addEventListener("blur", viendo);
+
+// Go no avisa de los mensajes de la sala que se tiene delante.
+let delante = "";
+function viendo() {
+  const sala = s.sala && document.hasFocus() ? s.sala.id : "";
+  if (sala === delante) return;
+  delante = sala;
+  api.Viendo(sala);
+}
 
 caja.addEventListener("scroll", () => {
   $("bajar").hidden = !s.sala || cercaDelFinal();
@@ -768,6 +780,13 @@ $("redactar").addEventListener("submit", async (ev) => {
 // --- Arranque
 
 window.runtime.EventsOn("estado", pintarEstado);
+window.runtime.EventsOn("abrir", async (id) => { // aviso pulsado
+  if (fase !== "lista") return;
+  if ($("visor").open) $("visor").close();
+  if (!s.salas.some((r) => r.id === id)) await refrescarSalas();
+  const r = s.salas.find((x) => x.id === id);
+  if (r) abrirSala(r);
+});
 window.runtime.EventsOn("cambio", (c) => {
   if (fase !== "lista") return;
   refrescarSalas();

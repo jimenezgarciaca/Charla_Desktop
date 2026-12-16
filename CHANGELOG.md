@@ -1,5 +1,15 @@
 # Cambios
 
+## 0.2.1
+
+- Corregido: en Windows no salía el aviso de los mensajes con emojis.
+
+## 0.2.0
+
+- Avisos del sistema con los mensajes nuevos, según las reglas de la cuenta, también con la ventana minimizada. Al pulsarlos se abre la sala. No avisa de la sala que se está viendo.
+
+- Cerrar la ventana cierra la app: con ella cerrada no hay avisos.
+
 ## 0.1.3
 
 - Un mensaje escrito sin conexión queda «Pendiente de enviar» y sale solo al volver la red, en orden y aunque se haya cerrado la app. «Sin enviar» queda para los que rechaza el servidor.

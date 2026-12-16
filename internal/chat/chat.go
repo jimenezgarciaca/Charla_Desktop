@@ -71,6 +71,7 @@ type Client struct {
 	primeraCarga time.Duration
 
 	cola      *cola
+	viendo    id.RoomID // sala que se tiene delante
 	pararCola context.CancelFunc
 	avatares  avatares
 	// imagenes hace que se preparen de una en una: cada foto ocupa decenas de MB al abrirla.
@@ -401,6 +402,9 @@ func (c *Client) recibir(evt any) {
 		}
 		if len(cambio.Salas)+len(evt.LeftRooms) > 0 {
 			c.avisar("cambio", cambio)
+		}
+		if h, err := c.backend(); err == nil {
+			go c.avisarDe(h, evt.Rooms)
 		}
 	case *jsoncmd.EventsDecrypted:
 		c.avisar("cambio", Cambio{Salas: []id.RoomID{evt.RoomID}})
