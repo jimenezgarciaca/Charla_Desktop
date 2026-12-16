@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 
 	"git.sr.ht/~jackmordaunt/go-toast/v2/wintoast"
 	"golang.org/x/sys/windows/registry"
@@ -90,11 +91,14 @@ func (s *Sistema) atender() {
 
 // documento construye el aviso. No se usa la plantilla de go-toast porque mete el texto en
 // una sección CDATA sin tratarlo: un mensaje con "]]>" podría añadir enlaces y botones.
+//
+// El resultado es solo ASCII: go-ole calcula la longitud en caracteres y no en unidades
+// UTF-16, así que cada emoji le haría cortar el final y Windows rechazaría el documento.
 func documento(a Aviso) string {
 	e := func(s string) string {
 		var b strings.Builder
 		_ = xml.EscapeText(&b, []byte(s))
-		return b.String()
+		return soloASCII(b.String())
 	}
 	audio := `<audio silent="true"/>`
 	if a.Sonido {
@@ -103,6 +107,19 @@ func documento(a Aviso) string {
 	return `<toast activationType="foreground" launch="` + e(a.Sala) + `"><visual><binding template="ToastGeneric">` +
 		`<text hint-maxLines="1">` + e(limpiar(a.Titulo, maxTitulo)) + `</text><text>` + e(limpiar(a.Texto, maxTexto)) + `</text>` +
 		`</binding></visual>` + audio + `</toast>`
+}
+
+// soloASCII sustituye los demás caracteres por referencias numéricas de XML.
+func soloASCII(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r < utf8.RuneSelf {
+			b.WriteRune(r)
+		} else {
+			fmt.Fprintf(&b, "&#%d;", r)
+		}
+	}
+	return b.String()
 }
 
 // Mostrar enseña un aviso.

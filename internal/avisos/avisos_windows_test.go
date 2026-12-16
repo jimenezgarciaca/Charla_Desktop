@@ -9,6 +9,7 @@ import (
 	"time"
 	"unsafe"
 
+	"git.sr.ht/~jackmordaunt/go-toast/v2/wintoast"
 	"github.com/go-ole/go-ole"
 	"golang.org/x/sys/windows"
 )
@@ -37,6 +38,11 @@ func TestDocumento(t *testing.T) {
 	if e := strings.Join(etiquetas, " "); e != "toast visual binding text text audio" {
 		t.Error("el mensaje ha añadido elementos:", e)
 	}
+	for _, r := range documento(Aviso{Titulo: "ñ", Texto: "📊"}) {
+		if r > 126 {
+			t.Errorf("no es ASCII: %q", r)
+		}
+	}
 	if len(textos) != 2 || !strings.HasPrefix(textos[1], "ñ & <b>]]>") {
 		t.Errorf("%q", textos)
 	}
@@ -49,8 +55,22 @@ func TestMostrarYPulsar(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = s.Mostrar(Aviso{Sala: "!una:example.com", Titulo: "Bea", Texto: "hola ñ <b>", Sonido: true}); err != nil {
-		t.Fatal(err)
+	for _, texto := range []string{
+		"hola ñ <b>",
+		"📊 *Estado*",
+		"✅ 🟢🟢🟢 disco & red 👩‍🚀 <ok>",
+		strings.Repeat("🎉", 500),
+		"]]> &amp; &#0; \x00 \ud7ff ",
+	} {
+		if err = s.Mostrar(Aviso{Sala: "!una:example.com", Titulo: "Bea 🎉", Texto: texto, Sonido: true}); err != nil {
+			t.Errorf("%q: %v", texto, err)
+		}
+	}
+	// Comprueba que los emojis son la causa: sin referencias numéricas, Windows lo rechaza.
+	// Si deja de fallar, la biblioteca está corregida y soloASCII sobra.
+	crudo := `<toast><visual><binding template="ToastGeneric"><text>📊 hola</text></binding></visual></toast>`
+	if err = wintoast.Push(aplicacion, crudo); err == nil {
+		t.Error("go-ole ya admite emojis")
 	}
 	obj, err := ole.CreateInstance(ole.NewGUID(activador), ole.NewGUID("{53E31837-6600-4A81-9395-75CFFE746F94}"))
 	if err != nil {
