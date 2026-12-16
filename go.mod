@@ -10,7 +10,7 @@ require (
 	github.com/tidwall/gjson v1.20.0
 	github.com/tidwall/sjson v1.2.5
 	github.com/wailsapp/wails/v2 v2.17.2
-	github.com/zalando/go-keyring v0.2.8
+	github.com/zalando/go-keyring v0.2.9
 	go.mau.fi/util v0.11.1
 	golang.org/x/image v0.49.0
 	golang.org/x/sys v0.51.0
