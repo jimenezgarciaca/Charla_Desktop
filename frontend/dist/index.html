@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+  <title>Charla Desktop</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <main id="p-cargando" class="centro"><p>Abriendo…</p></main>
+
+  <main id="p-inicio" class="centro" hidden>
+    <form id="f-inicio" class="tarjeta" autocomplete="off">
+      <h1>Iniciar sesión</h1>
+      <p id="i-aviso" class="aviso" hidden></p>
+      <label class="campo"><span>Servidor</span><input id="i-servidor" required spellcheck="false" autocapitalize="off" placeholder="example.com"></label>
+      <label class="campo"><span>Usuario</span><input id="i-usuario" required spellcheck="false" autocapitalize="off"></label>
+      <label class="campo"><span>Contraseña</span><input id="i-clave" type="password" required></label>
+      <p id="i-error" class="error" role="alert" hidden></p>
+      <button class="lleno" type="submit">Entrar</button>
+    </form>
+  </main>
+
+  <main id="p-verificar" class="centro" hidden>
+    <form id="f-verificar" class="tarjeta" autocomplete="off">
+      <h1>Verificar esta sesión</h1>
+      <p>Escribe la clave de recuperación de tu cuenta, o la frase si elegiste una. Sin ella no se pueden leer los mensajes cifrados.</p>
+      <p id="v-sinclaves" class="aviso" hidden>La cuenta no tiene clave de recuperación. Créala antes desde Charla o Element.</p>
+      <label class="campo"><span>Clave o frase de recuperación</span><input id="v-clave" type="password" required></label>
+      <p id="v-error" class="error" role="alert" hidden></p>
+      <button class="lleno" type="submit">Verificar</button>
+      <button class="plano" type="button" id="v-salir">Cerrar sesión</button>
+    </form>
+  </main>
+
+  <main id="p-bloqueada" class="centro" hidden>
+    <div class="tarjeta">
+      <h1>No se pueden abrir los datos</h1>
+      <p id="b-aviso" class="error"></p>
+      <p>Si el llavero del sistema está cerrado, desbloquéalo y vuelve a abrir la app. Si no, borra los datos locales e inicia sesión de nuevo: los mensajes se recuperan del servidor.</p>
+      <button class="lleno" type="button" id="b-borrar">Borrar los datos locales</button>
+    </div>
+  </main>
+
+  <div id="p-lista" class="app" hidden>
+    <aside>
+      <header><h1>Charla</h1><span id="conexion"></span></header>
+      <div id="salas" role="listbox" aria-label="Salas" tabindex="0"></div>
+      <footer>
+        <button class="plano" type="button" id="m-diagnostico">Diagnóstico</button>
+        <button class="plano" type="button" id="m-salir">Cerrar sesión</button>
+      </footer>
+    </aside>
+    <section>
+      <header>
+        <div class="titulo"><h2 id="c-nombre"></h2><span id="c-cifrada"></span></div>
+        <button class="tonal" type="button" id="c-mil" hidden>Cargar 1000</button>
+        <button class="tonal" type="button" id="c-inventados" hidden>2000 inventados</button>
+      </header>
+      <div id="barra" hidden></div>
+      <div id="mensajes" tabindex="0" aria-live="polite"><p class="vacio">Elige una sala</p></div>
+      <button id="bajar" type="button" title="Ir al último mensaje" hidden>↓</button>
+      <form id="redactar" hidden>
+        <textarea id="texto" rows="1" placeholder="Mensaje" aria-label="Mensaje"></textarea>
+        <button class="lleno" type="submit">Enviar</button>
+      </form>
+    </section>
+  </div>
+
+  <dialog id="dialogo">
+    <h2 id="d-titulo"></h2>
+    <p id="d-texto"></p>
+    <pre id="d-informe" hidden></pre>
+    <div class="acciones"><button class="plano" type="button" id="d-no"></button><button class="lleno" type="button" id="d-si"></button></div>
+  </dialog>
+  <div id="nota" role="status" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+  # Solo para la prueba de integración.
+  - package-ecosystem: npm
+    directory: /prueba
+    schedule:
+      interval: monthly
+  - package-ecosystem: pip
+    directory: /prueba
+    schedule:
+      interval: monthly

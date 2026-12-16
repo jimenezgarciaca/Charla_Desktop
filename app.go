@@ -1,0 +1,147 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	goruntime "runtime"
+	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/options"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"maunium.net/go/mautrix/id"
+
+	"github.com/jimenezgarciaca/Charla_Desktop/internal/appinfo"
+	"github.com/jimenezgarciaca/Charla_Desktop/internal/chat"
+	"github.com/jimenezgarciaca/Charla_Desktop/internal/diag"
+	"github.com/jimenezgarciaca/Charla_Desktop/internal/secret"
+)
+
+// App expone a la interfaz los métodos de Go. Todo lo que se añada aquí queda al
+// alcance del código JavaScript de la ventana.
+type App struct {
+	ctx  context.Context
+	log  diag.Log
+	chat *chat.Client
+}
+
+// NewApp crea la aplicación.
+func NewApp() *App { return &App{} }
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+	dir, err := directorio()
+	if err != nil {
+		a.log.Add("sin directorio de datos")
+		dir = filepath.Join(os.TempDir(), "charla-desktop")
+	}
+	a.chat = chat.New(dir, secret.Keyring{}, &a.log, func(nombre string, datos any) {
+		runtime.EventsEmit(ctx, nombre, datos)
+	})
+	go a.chat.Start(ctx)
+}
+
+func (a *App) shutdown(context.Context) { a.chat.Stop() }
+
+// directorio es la carpeta de datos del usuario. En Windows, la local: la itinerante
+// se puede copiar a otros equipos.
+func directorio() (string, error) {
+	if goruntime.GOOS == "windows" {
+		base, err := os.UserCacheDir() // %LocalAppData%
+		return filepath.Join(base, "Charla Desktop"), err
+	}
+	if base := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(base) {
+		return filepath.Join(base, "charla-desktop"), nil
+	}
+	home, err := os.UserHomeDir()
+	return filepath.Join(home, ".local", "share", "charla-desktop"), err
+}
+
+// onSecondInstance trae al frente la ventana abierta cuando se lanza la app otra vez.
+func (a *App) onSecondInstance(options.SecondInstanceData) {
+	if a.ctx == nil {
+		return
+	}
+	runtime.WindowUnminimise(a.ctx)
+	runtime.WindowShow(a.ctx)
+}
+
+func (a *App) plazo(d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(a.ctx, d)
+}
+
+// Version devuelve el nombre y la versión.
+func (a *App) Version() string { return appinfo.Display() }
+
+// Estado devuelve la situación de la sesión.
+func (a *App) Estado() chat.Estado { return a.chat.Estado() }
+
+// Login inicia sesión con contraseña.
+func (a *App) Login(servidor, usuario, clave string) error {
+	ctx, fin := a.plazo(2 * time.Minute)
+	defer fin()
+	return a.chat.Login(ctx, servidor, usuario, clave)
+}
+
+// Verificar usa la clave o la frase de recuperación.
+func (a *App) Verificar(clave string) error {
+	ctx, fin := a.plazo(2 * time.Minute)
+	defer fin()
+	return a.chat.Verificar(ctx, clave)
+}
+
+// Logout cierra la sesión y borra los datos locales.
+func (a *App) Logout() error {
+	ctx, fin := a.plazo(30 * time.Second)
+	defer fin()
+	return a.chat.Logout(ctx)
+}
+
+// BorrarDatos borra los datos locales sin avisar al servidor.
+func (a *App) BorrarDatos() { a.chat.BorrarDatos() }
+
+// Salas devuelve la lista de conversaciones.
+func (a *App) Salas() ([]chat.Sala, error) {
+	ctx, fin := a.plazo(30 * time.Second)
+	defer fin()
+	return a.chat.Salas(ctx)
+}
+
+// Mensajes devuelve un tramo del historial.
+func (a *App) Mensajes(sala string, antes int64, limite int) (*chat.Pagina, error) {
+	ctx, fin := a.plazo(time.Minute)
+	defer fin()
+	return a.chat.Mensajes(ctx, id.RoomID(sala), antes, limite)
+}
+
+// Enviar manda un mensaje de texto.
+func (a *App) Enviar(sala, texto string) (*chat.Mensaje, error) {
+	ctx, fin := a.plazo(30 * time.Second)
+	defer fin()
+	return a.chat.Enviar(ctx, id.RoomID(sala), texto)
+}
+
+// Reintentar vuelve a enviar un mensaje que falló.
+func (a *App) Reintentar(txn string) error {
+	ctx, fin := a.plazo(30 * time.Second)
+	defer fin()
+	return a.chat.Reintentar(ctx, txn)
+}
+
+// Diagnostico devuelve el informe. ventana son las medidas que toma la interfaz.
+func (a *App) Diagnostico(ventana string) string {
+	ctx, fin := a.plazo(30 * time.Second)
+	defer fin()
+	datos := a.chat.Diagnostico(ctx)
+	var m goruntime.MemStats
+	goruntime.ReadMemStats(&m)
+	datos = append(datos,
+		[2]string{"Memoria de Go", fmt.Sprintf("%d MiB", m.Sys/(1<<20))},
+		[2]string{"Ventana", diag.Clean(ventana)},
+	)
+	return a.log.Report(appinfo.Display(), datos)
+}
+
+// Copiar deja un texto en el portapapeles.
+func (a *App) Copiar(texto string) error { return runtime.ClipboardSetText(a.ctx, texto) }
