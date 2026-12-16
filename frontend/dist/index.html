@@ -99,6 +99,14 @@
     <pre id="d-informe" hidden></pre>
     <div class="acciones"><button class="plano" type="button" id="d-no"></button><button class="lleno" type="button" id="d-si"></button></div>
   </dialog>
+  <dialog id="visor" aria-label="Imagen">
+    <header>
+      <span id="v-nombre"></span><span id="v-nota" role="status"></span>
+      <button type="button" id="v-guardar">Guardar</button>
+      <button class="icono" type="button" id="v-cerrar" aria-label="Cerrar"><svg><use href="#i-cerrar"/></svg></button>
+    </header>
+    <div id="v-hoja"><img id="v-imagen" alt="" draggable="false"></div>
+  </dialog>
   <div id="nota" role="status" hidden></div>
   <script src="app.js"></script>
 </body>

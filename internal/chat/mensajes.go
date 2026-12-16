@@ -46,8 +46,9 @@ type Mensaje struct {
 	Propio  bool       `json:"propio"`
 	Hora    int64      `json:"hora"`
 	Texto   string     `json:"texto"`
-	Clase   string     `json:"clase"` // texto, adjunto, eliminado o ilegible
+	Clase   string     `json:"clase"` // texto, imagen, archivo, adjunto (sin nada que descargar), eliminado o ilegible
 	Editado bool       `json:"editado"`
+	Adjunto *Adjunto   `json:"adjunto"` // en imagen y archivo; Texto es el pie
 	// Estado de los propios: enviado, enviando o error.
 	Estado string `json:"estado"`
 }
@@ -194,6 +195,12 @@ func (c *Client) mensaje(ctx context.Context, h *hicli.HiClient, e *database.Eve
 	if clase == "" {
 		return Mensaje{}, false
 	}
+	var adj *Adjunto
+	if clase == "adjunto" {
+		if a, claseAdj, pie := adjunto(e); a != nil {
+			adj, clase, txt = a, claseAdj, pie
+		}
+	}
 	quien := autor(ctx, h, e.RoomID, e.Sender, autores)
 	m := Mensaje{
 		ID:      e.ID,
@@ -208,6 +215,7 @@ func (c *Client) mensaje(ctx context.Context, h *hicli.HiClient, e *database.Eve
 		Texto:   txt,
 		Clase:   clase,
 		Editado: e.LastEditRef != nil,
+		Adjunto: adj,
 	}
 	if strings.HasPrefix(e.ID.String(), "~") {
 		m.Fila = 0

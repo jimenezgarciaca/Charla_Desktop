@@ -74,11 +74,15 @@ type Client struct {
 	// en otra ejecución no están y se muestran como sin enviar.
 	enviando map[string]bool
 	avatares avatares
+	// imagenes hace que se preparen de una en una: cada foto ocupa decenas de MB al abrirla.
+	imagenes    chan struct{}
+	descargas   chan struct{}
+	soltarLuego *time.Timer
 }
 
 // New crea el cliente. avisar recibe "estado" (Estado) y "cambio" (Cambio).
 func New(dir string, claves secret.Store, log *diag.Log, avisar func(string, any)) *Client {
-	return &Client{dir: dir, claves: claves, log: log, avisar: avisar, fase: FaseInicio}
+	return &Client{dir: dir, claves: claves, log: log, avisar: avisar, fase: FaseInicio, descargas: make(chan struct{}, 4), imagenes: make(chan struct{}, 1)}
 }
 
 func (c *Client) ruta() string { return filepath.Join(c.dir, fichero) }
@@ -115,6 +119,7 @@ func (c *Client) backend() (*hicli.HiClient, error) {
 func (c *Client) Start(ctx context.Context) {
 	c.sesion.Lock()
 	defer c.sesion.Unlock()
+	c.vaciarAbiertos()
 	if _, err := os.Stat(c.ruta()); errors.Is(err, os.ErrNotExist) {
 		c.cambiarFase(FaseInicio, "")
 		return
@@ -207,6 +212,9 @@ func (c *Client) abrir(ctx context.Context, claves secret.Keys) error {
 	if err == nil {
 		err = prepararAvatares(ctx, db)
 	}
+	if err == nil {
+		err = prepararImagenes(ctx, db)
+	}
 	if err != nil {
 		_ = db.Close()
 		return err
@@ -233,6 +241,7 @@ func (c *Client) cerrar() {
 	if db != nil {
 		_ = db.Close()
 	}
+	c.vaciarAbiertos()
 }
 
 // borrar elimina los datos locales y sus claves.

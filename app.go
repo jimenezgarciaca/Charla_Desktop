@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -43,7 +46,7 @@ func (a *App) startup(ctx context.Context) {
 	go a.chat.Start(ctx)
 }
 
-// ServeHTTP da a la ventana las fotos de salas y personas.
+// ServeHTTP da a la ventana las fotos de salas y personas y las imágenes de los mensajes.
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if a.chat == nil {
 		http.NotFound(w, r)
@@ -154,6 +157,64 @@ func (a *App) AbrirEnlace(direccion string) error {
 	}
 	runtime.BrowserOpenURL(a.ctx, u)
 	return nil
+}
+
+// Las descargas no pasan de esto.
+const plazoDescarga = 30 * time.Minute
+
+// AbrirAdjunto descarga el archivo de un mensaje y lo abre con la aplicación del sistema.
+func (a *App) AbrirAdjunto(sala, evento string) error {
+	ctx, fin := a.plazo(plazoDescarga)
+	defer fin()
+	ruta, err := a.chat.CopiaParaAbrir(ctx, id.RoomID(sala), id.EventID(evento))
+	if err != nil {
+		return err
+	}
+	return chat.AbrirFichero(ruta)
+}
+
+// GuardarAdjunto pregunta dónde guardar el archivo de un mensaje y lo descarga. Devuelve
+// false si se cancela.
+func (a *App) GuardarAdjunto(sala, evento string) (bool, error) {
+	ctx, fin := a.plazo(plazoDescarga)
+	defer fin()
+	nombre, err := a.chat.NombreAdjunto(ctx, id.RoomID(sala), id.EventID(evento))
+	if err != nil {
+		return false, err
+	}
+	ruta, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:            "Guardar archivo",
+		DefaultDirectory: descargas(),
+		DefaultFilename:  nombre,
+	})
+	if err != nil {
+		a.log.Add("diálogo de guardar: " + err.Error())
+		return false, errors.New("no se ha podido abrir el diálogo de guardar")
+	} else if ruta == "" {
+		return false, nil
+	}
+	return true, a.chat.GuardarAdjunto(ctx, id.RoomID(sala), id.EventID(evento), ruta)
+}
+
+// descargas es la carpeta de descargas del usuario o, si no la hay, la personal.
+func descargas() string {
+	if goruntime.GOOS != "windows" {
+		if b, err := exec.Command("xdg-user-dir", "DOWNLOAD").Output(); err == nil {
+			if d := strings.TrimSpace(string(b)); esCarpeta(d) {
+				return d
+			}
+		}
+	}
+	home, _ := os.UserHomeDir()
+	if d := filepath.Join(home, "Downloads"); esCarpeta(d) {
+		return d
+	}
+	return home
+}
+
+func esCarpeta(d string) bool {
+	st, err := os.Stat(d)
+	return err == nil && st.IsDir()
 }
 
 // Reintentar vuelve a enviar un mensaje que falló.

@@ -172,8 +172,12 @@ func normalizarAvatar(datos []byte) ([]byte, error) {
 	return out.Bytes(), err
 }
 
-// ServeHTTP sirve las fotos a la ventana. No atiende nada más.
+// ServeHTTP sirve a la ventana las fotos y las imágenes. No atiende nada más.
 func (c *Client) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == RutaImagen && r.Method == http.MethodGet {
+		c.servirImagen(w, r)
+		return
+	}
 	resto, ok := strings.CutPrefix(r.URL.Path, PrefijoAvatar)
 	partes := strings.Split(resto, "/")
 	if !ok || r.Method != http.MethodGet || len(partes) != 2 {

@@ -1,5 +1,11 @@
 # Cambios
 
+## 0.1.2
+
+- Imágenes en la conversación, también las cifradas. Al pulsarlas se abren a tamaño completo, con un clic para ampliar.
+
+- Archivos, vídeos y audios: «Abrir» con la aplicación del sistema y «Guardar» donde se elija. Los programas y otros tipos que pueden ejecutar código solo se guardan.
+
 ## 0.1.1
 
 - Corregido: al reintentar un mensaje escrito sin conexión en una sala cifrada, la app podía darlo por enviado sin que nadie lo pudiera leer.

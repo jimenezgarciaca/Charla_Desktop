@@ -97,6 +97,36 @@ function olvidarFotos() {
   fotos.clear();
 }
 
+// Imágenes de la sala abierta. Se piden al acercarse a la parte visible.
+
+const imagenes = new Map();
+const rutaImagen = (m) => `/imagen?sala=${encodeURIComponent(s.sala.id)}&evento=${encodeURIComponent(m.id)}`;
+async function pedirImagen(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw r.status;
+  return URL.createObjectURL(await r.blob());
+}
+function imagen(url) {
+  if (!imagenes.has(url)) {
+    const p = pedirImagen(url);
+    imagenes.set(url, p);
+    p.catch(() => imagenes.delete(url));
+  }
+  return imagenes.get(url);
+}
+function olvidarImagenes() {
+  for (const p of imagenes.values()) p.then((u) => URL.revokeObjectURL(u), () => {});
+  imagenes.clear();
+}
+const alAcercarse = new WeakMap();
+const vigia = new IntersectionObserver((lista) => {
+  for (const e of lista) {
+    if (!e.isIntersecting) continue;
+    vigia.unobserve(e.target);
+    alAcercarse.get(e.target)?.();
+  }
+}, { root: $("mensajes"), rootMargin: "600px 0px" });
+
 const segmentos = new Intl.Segmenter("es");
 function inicial(nombre) {
   const limpio = nombre.replace(/^[\s@#!]+/, "");
@@ -120,7 +150,7 @@ function avatar({ nombre, color, url, chico }) {
 
 // --- Sesión
 
-let fase = "";
+let fase = "", conexion = "";
 function pintarEstado(e) {
   for (const p of pantallas) $("p-" + p).hidden = p !== e.fase;
   $("i-aviso").textContent = e.aviso;
@@ -129,6 +159,8 @@ function pintarEstado(e) {
   $("v-sinclaves").hidden = !e.sinClaves;
   $("m-usuario").textContent = e.usuario;
   $("sinred").hidden = e.conexion !== "error";
+  if (e.conexion === "conectada" && conexion !== "conectada") repetirImagenes();
+  conexion = e.conexion;
   if (e.fase === fase) return;
   fase = e.fase;
   cerrarSala();
@@ -304,7 +336,9 @@ function cerrarSala() {
   for (const i of ["c-cabecera", "redactar", "bajar", "barra"]) $(i).hidden = true;
   $("vacio").hidden = false;
   $("texto").value = "";
+  vigia.disconnect();
   columna.replaceChildren();
+  olvidarImagenes();
 }
 
 async function abrirSala(r) {
@@ -354,9 +388,159 @@ for (const tipo of ["click", "auxclick"]) {
 const mismoDia = (a, b) => new Date(a.hora).toDateString() === new Date(b.hora).toDateString();
 const seguido = (a, b) => a && a.autorID === b.autorID && mismoDia(a, b);
 
+function tamano(n) {
+  if (!n) return "";
+  const f = (x) => x.toLocaleString("es", { maximumFractionDigits: x < 10 ? 1 : 0 });
+  return n < 1e3 ? `${n} B` : n < 1e6 ? `${f(n / 1e3)} kB` : n < 1e9 ? `${f(n / 1e6)} MB` : `${f(n / 1e9)} GB`;
+}
+
+// Archivos que se están descargando: sus botones siguen inactivos aunque se redibujen.
+const descargando = new Map();
+function botonesArchivo(m, ...otros) {
+  const caja = el("span", "botones"), sala = s.sala.id;
+  const boton = (nombre, f) => {
+    const b = el("button", "accion", nombre);
+    b.type = "button";
+    b.onclick = f;
+    return b;
+  };
+  const hacer = (texto, f) => async () => {
+    descargando.set(m.id, texto);
+    repintar(m);
+    try { await f(); } catch (e) { nota(error(e)); }
+    descargando.delete(m.id);
+    repintar(m);
+  };
+  if (descargando.has(m.id)) {
+    caja.append(el("span", "estado", descargando.get(m.id)));
+    return caja;
+  }
+  caja.append(...otros);
+  if (m.adjunto.abrible) caja.append(boton("Abrir", hacer("Descargando…", () => api.AbrirAdjunto(sala, m.id))));
+  caja.append(boton("Guardar", hacer("Guardando…", () => guardar(sala, m.id))));
+  return caja;
+}
+async function guardar(sala, id) {
+  if (await api.GuardarAdjunto(sala, id)) nota("Archivo guardado");
+}
+
+function icono(id) {
+  const n = document.createElementNS("http://www.w3.org/2000/svg", "svg"), u = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  u.setAttribute("href", id);
+  n.append(u);
+  return n;
+}
+
+function archivo(m, ...otros) {
+  const n = el("div", "doc"), datos = el("span", "datos");
+  const nombre = el("span", "nombre", m.adjunto.nombre);
+  nombre.title = m.adjunto.nombre;
+  datos.append(nombre, el("span", "tam", tamano(m.adjunto.tam)));
+  const marca = el("span", "marca");
+  marca.append(icono("#i-informe"));
+  n.append(marca, datos, botonesArchivo(m, ...otros));
+  return n;
+}
+
+// El hueco se reserva antes de cargar, con las medidas que dice el mensaje, para que la
+// conversación no salte. Si no son ciertas, la imagen se ajusta dentro.
+const LADO = 320;
+function miniatura(m) {
+  const { ancho, alto, nombre } = m.adjunto;
+  const r = ancho && alto ? Math.min(Math.max(ancho / alto, 1 / 3), 3) : 4 / 3;
+  const b = el("button", "foto");
+  b.type = "button";
+  b.setAttribute("aria-label", `Ver imagen: ${nombre}`);
+  const w = Math.round(Math.min(r >= 1 ? LADO : LADO * r, Math.max(ancho || LADO, 120)));
+  b.style.width = w + "px";
+  b.style.aspectRatio = String(r);
+  b.onclick = () => ver(m);
+  alAcercarse.set(b, async () => {
+    const turno = s.turno;
+    try {
+      const u = await imagen(rutaImagen(m));
+      if (turno !== s.turno) return;
+      const i = el("img");
+      i.alt = nombre;
+      i.draggable = false;
+      i.src = u;
+      b.replaceChildren(i);
+    } catch (e) {
+      if (turno !== s.turno || !b.isConnected) return;
+      // 415: no es una imagen que se pueda mostrar. Lo demás es la red o el servidor.
+      m.sinVista = e === 415 ? "formato" : "red";
+      const pegado = cercaDelFinal(), abajo = caja.scrollHeight - caja.scrollTop;
+      repintar(m);
+      if (pegado) alFinal(); else caja.scrollTop = caja.scrollHeight - abajo;
+    }
+  });
+  vigia.observe(b);
+  return b;
+}
+
+function adjunto(m) {
+  if (m.clase === "archivo" || m.sinVista === "formato") return archivo(m);
+  if (!m.sinVista) return miniatura(m);
+  const b = el("button", "accion", "Ver");
+  b.type = "button";
+  b.onclick = () => { delete m.sinVista; repintar(m); };
+  return archivo(m, b);
+}
+
+// Al volver la conexión se piden de nuevo las que fallaron por la red.
+function repetirImagenes() {
+  const pegado = cercaDelFinal(), abajo = caja.scrollHeight - caja.scrollTop;
+  for (const m of s.mensajes) {
+    if (m.sinVista !== "red") continue;
+    delete m.sinVista;
+    repintar(m);
+  }
+  if (pegado) alFinal(); else caja.scrollTop = caja.scrollHeight - abajo;
+}
+
+// --- Visor
+
+let vista = "", vez = 0;
+async function ver(m) {
+  const esta = ++vez;
+  const sala = s.sala.id, url = rutaImagen(m), d = $("visor"), i = $("v-imagen");
+  $("v-nombre").textContent = m.adjunto.nombre;
+  $("v-guardar").onclick = () => guardar(sala, m.id).catch((e) => nota(error(e)));
+  i.alt = m.adjunto.nombre;
+  i.classList.remove("ampliada");
+  i.removeAttribute("src");
+  $("v-nota").textContent = "Cargando…";
+  d.showModal();
+  imagen(url).then((u) => { if (esta === vez && !vista) i.src = u; }, () => {});
+  try {
+    const u = await pedirImagen(url + "&grande=1");
+    if (esta !== vez) { URL.revokeObjectURL(u); return; }
+    vista = u;
+    i.src = u;
+    $("v-nota").textContent = "";
+  } catch {
+    if (esta === vez) $("v-nota").textContent = "No se ha podido cargar la imagen completa";
+  }
+}
+$("visor").addEventListener("close", () => {
+  vez++;
+  $("v-imagen").removeAttribute("src");
+  if (vista) URL.revokeObjectURL(vista);
+  vista = "";
+});
+$("v-cerrar").onclick = () => $("visor").close();
+$("v-imagen").onclick = (ev) => {
+  const i = $("v-imagen"), r = i.getBoundingClientRect(), hoja = $("v-hoja");
+  const x = (ev.clientX - r.left) / r.width, y = (ev.clientY - r.top) / r.height;
+  i.classList.toggle("ampliada");
+  const n = i.getBoundingClientRect(); // al ampliar, lo pulsado queda en el centro
+  hoja.scrollTo(x * n.width - hoja.clientWidth / 2, y * n.height - hoja.clientHeight / 2);
+};
+$("v-hoja").onclick = (ev) => { if (ev.target === $("v-hoja")) $("visor").close(); };
+
 function burbuja(m, primero) {
   const fallido = m.estado === "error";
-  const fila = el("div", ["fila", m.clase, m.propio && "propio", primero && "primero", fallido && "fallido", m.estado === "enviando" && "enviando", m.editado && "editado"].filter(Boolean).join(" "));
+  const fila = el("div", ["fila", m.clase, m.propio && "propio", primero && "primero", fallido && "fallido", m.estado === "enviando" && "enviando", m.editado && "editado", m.adjunto && !m.texto && "sinpie"].filter(Boolean).join(" "));
   if (!m.propio) fila.append(primero ? avatar({ nombre: m.autor, color: m.color, url: m.avatar, chico: true }) : el("span", "hueco"));
   if (fallido && m.txn) {
     const accion = (nombre, f) => {
@@ -381,8 +565,9 @@ function burbuja(m, primero) {
     a.title = m.autorID; // dos personas pueden usar el mismo nombre
     b.append(a);
   }
+  if (m.adjunto) b.append(adjunto(m));
   const cuerpo = el("span", "cuerpo");
-  cuerpo.append(m.clase === "texto" ? conEnlaces(m.texto) : m.texto);
+  cuerpo.append(m.clase === "texto" || m.adjunto ? conEnlaces(m.texto) : m.texto);
   const pie = fallido ? "Sin enviar" : (m.editado ? "editado · " : "") + fHora.format(m.hora) + (m.estado === "enviando" ? " · enviando" : "");
   b.append(cuerpo, el("span", "pie", pie));
   fila.append(b);

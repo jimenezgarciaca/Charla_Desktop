@@ -2,6 +2,7 @@
 // criptografía de Element (vodozemac). Recibe órdenes JSON por la entrada, una por
 // línea, y responde igual. Todas las cuentas y claves son inventadas.
 import { createInterface } from "node:readline";
+import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { createClient, ClientEvent, MsgType, EventType, Preset, Visibility } from "matrix-js-sdk";
 import { logger } from "matrix-js-sdk/lib/logger.js";
 
@@ -69,6 +70,33 @@ const ordenes = {
     await otro.joinRoom(room_id);
     await hasta("unión", () => c.getRoom(room_id)?.getMember(invitar)?.membership === "join");
     return { sala: room_id };
+  },
+  // Envía un archivo. En una sala cifrada, cifrado como indica la especificación.
+  async adjuntar({ usuario, sala, tipo, nombre, pie, datos, mime, info, romper }) {
+    const c = clientes[usuario], b = Buffer.from(datos, "base64");
+    const content = { msgtype: tipo, body: pie ?? nombre, filename: nombre, info: { mimetype: mime, size: b.length, ...info } };
+    if (c.getRoom(sala).hasEncryptionStateEvent()) {
+      const clave = randomBytes(32), iv = Buffer.concat([randomBytes(8), Buffer.alloc(8)]);
+      const cifra = createCipheriv("aes-256-ctr", clave, iv);
+      const cifrado = Buffer.concat([cifra.update(b), cifra.final()]);
+      const sha256 = createHash("sha256").update(cifrado).digest("base64").replace(/=+$/, "");
+      if (romper) cifrado[cifrado.length - 1] ^= 1; // como si el servidor lo hubiera cambiado
+      const { content_uri } = await c.uploadContent(cifrado, { type: "application/octet-stream" });
+      content.file = {
+        v: "v2", url: content_uri, iv: iv.toString("base64").replace(/=+$/, ""), hashes: { sha256 },
+        key: { alg: "A256CTR", ext: true, key_ops: ["encrypt", "decrypt"], kty: "oct", k: clave.toString("base64url") },
+      };
+    } else {
+      content.url = (await c.uploadContent(b, { type: mime })).content_uri;
+    }
+    await c.sendEvent(sala, EventType.RoomMessage, content);
+    return {};
+  },
+  async borrarUltimo({ usuario, sala }) {
+    const c = clientes[usuario];
+    const e = c.getRoom(sala).getLiveTimeline().getEvents().findLast((x) => x.getSender() === c.getUserId() && x.getId().startsWith("$"));
+    await c.redactEvent(sala, e.getId());
+    return {};
   },
   async cifrarSala({ usuario, sala }) {
     await clientes[usuario].sendStateEvent(sala, EventType.RoomEncryption, { algorithm: "m.megolm.v1.aes-sha2" }, "");

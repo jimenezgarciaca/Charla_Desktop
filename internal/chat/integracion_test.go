@@ -362,12 +362,21 @@ func TestContraElement(t *testing.T) {
 	el.orden("enviar", map[string]any{"usuario": "bea", "sala": sala, "textos": []string{"Respuesta de bea"}})
 	esperar(t, "mensaje de bea", func() bool { return contiene(todos(t, c, sala), "Respuesta de bea") != nil })
 
+	probarAdjuntos(t, c, el, sala)
+	probarAdjuntos(t, c, el, abierta)
+
 	// Sin red: los mensajes quedan sin enviar y siguen ahí al volver a abrir.
 	sinRed(abierta, "Se queda", "Se descarta")
 	sinRed(sala, "Se queda cifrado")
 
 	// Cerrar y volver a abrir: la sesión sigue y llega lo enviado entre tanto.
+	if copias, _ := os.ReadDir(filepath.Join(dir, carpetaAbiertos)); len(copias) == 0 {
+		t.Error("no hay copias abiertas: la comprobación siguiente no sirve")
+	}
 	c.Stop()
+	if _, err := os.Stat(filepath.Join(dir, carpetaAbiertos)); !os.IsNotExist(err) {
+		t.Error("quedan copias sin cifrar al cerrar la app")
+	}
 	el.orden("enviar", map[string]any{"usuario": "bea", "sala": sala, "textos": []string{"Con la app cerrada"}})
 	c = nuevo()
 	c.Start(ctx)
@@ -449,6 +458,110 @@ func sinClaro(t *testing.T, dir string, textos ...string) {
 			if strings.Contains(string(datos), s) {
 				t.Errorf("%s contiene %q en claro", e.Name(), s)
 			}
+		}
+	}
+}
+
+// probarAdjuntos comprueba imágenes y archivos enviados por otra persona.
+func probarAdjuntos(t *testing.T, c *Client, el *element, sala id.RoomID) {
+	t.Helper()
+	ctx := t.Context()
+	recibir := func(args map[string]any) Mensaje {
+		t.Helper()
+		args["usuario"], args["sala"] = "bea", sala
+		el.orden("adjuntar", args)
+		var r Mensaje
+		esperar(t, fmt.Sprint("adjunto ", args["nombre"]), func() bool {
+			ms := todos(t, c, sala)
+			r = ms[len(ms)-1]
+			return r.Adjunto != nil && r.Adjunto.Tam == int64(len(args["datos"].([]byte)))
+		})
+		return r
+	}
+	pedir := func(m Mensaje, grande string) (*httptest.ResponseRecorder, image.Image) {
+		w := httptest.NewRecorder()
+		q := url.Values{"sala": {sala.String()}, "evento": {m.ID.String()}, "grande": {grande}}
+		c.ServeHTTP(w, httptest.NewRequest(http.MethodGet, RutaImagen+"?"+q.Encode(), nil))
+		img, _, _ := image.Decode(w.Body)
+		return w, img
+	}
+
+	// Foto apaisada que la cámara marcó para girar: roja arriba, azul abajo.
+	foto := jpegGirado(t, 1600, 1200, 6)
+	m := recibir(map[string]any{
+		"tipo": "m.image", "nombre": "foto.jpg", "pie": "En la playa", "mime": "image/jpeg", "datos": foto,
+		"info": map[string]any{"w": 1200, "h": 1600},
+	})
+	if m.Clase != "imagen" || m.Texto != "En la playa" || m.Adjunto.Nombre != "foto.jpg" || m.Adjunto.Ancho != 1200 || m.Adjunto.Alto != 1600 {
+		t.Errorf("imagen: %+v %+v", m, m.Adjunto)
+	}
+	for _, v := range []struct {
+		grande      string
+		ancho, alto int
+	}{{"0", 540, 720}, {"0", 540, 720}, {"1", 1200, 1600}} {
+		w, img := pedir(m, v.grande)
+		if img == nil || w.Header().Get("Content-Type") != "image/jpeg" || img.Bounds().Dx() != v.ancho || img.Bounds().Dy() != v.alto {
+			t.Fatalf("imagen %+v: %d %v", v, w.Code, w.Header())
+		}
+		comprobarGiro(t, img)
+	}
+	// Lo que no es una imagen no llega a la ventana, diga lo que diga el mensaje.
+	m = recibir(map[string]any{"tipo": "m.image", "nombre": "dibujo.png", "mime": "image/png", "datos": []byte("<svg xmlns='http://www.w3.org/2000/svg'/>")})
+	if w, _ := pedir(m, "0"); w.Code != http.StatusUnsupportedMediaType {
+		t.Error("SVG disfrazado:", w.Code)
+	}
+
+	// Un mensaje borrado deja de dar la imagen, aunque la miniatura ya estuviera guardada.
+	m = recibir(map[string]any{"tipo": "m.image", "nombre": "borrada.jpg", "mime": "image/jpeg", "datos": jpegGirado(t, 400, 300, 1)})
+	if w, _ := pedir(m, "0"); w.Code != http.StatusOK {
+		t.Error("imagen antes de borrarla:", w.Code)
+	}
+	el.orden("borrarUltimo", map[string]any{"usuario": "bea", "sala": sala})
+	esperar(t, "mensaje borrado", func() bool {
+		ms := todos(t, c, sala)
+		return ms[len(ms)-1].Clase == "eliminado" && ms[len(ms)-1].Adjunto == nil
+	})
+	if w, _ := pedir(m, "0"); w.Code == http.StatusOK {
+		t.Error("la imagen borrada sigue disponible")
+	}
+
+	pdf := bytes.Repeat([]byte("%PDF inventado\n"), 200_000)
+	m = recibir(map[string]any{"tipo": "m.file", "nombre": "../../recibo: enero.pdf", "mime": "application/pdf", "datos": pdf})
+	if m.Clase != "archivo" || m.Texto != "" || m.Adjunto.Nombre != "recibo_ enero.pdf" || !m.Adjunto.Abrible {
+		t.Errorf("archivo: %+v %+v", m, m.Adjunto)
+	}
+	destino := filepath.Join(t.TempDir(), "guardado.pdf")
+	if err := c.GuardarAdjunto(ctx, sala, m.ID, destino); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(destino); !bytes.Equal(b, pdf) {
+		t.Error("el archivo guardado no es igual")
+	}
+	ruta, err := c.CopiaParaAbrir(ctx, sala, m.ID)
+	if err != nil || filepath.Base(ruta) != "recibo_ enero.pdf" {
+		t.Fatal("copia para abrir:", ruta, err)
+	}
+	if b, _ := os.ReadFile(ruta); !bytes.Equal(b, pdf) {
+		t.Error("la copia no es igual")
+	}
+
+	m = recibir(map[string]any{"tipo": "m.file", "nombre": "factura.pdf\u202e.exe", "mime": "application/pdf", "datos": []byte("MZ")})
+	if m.Adjunto.Nombre != "factura.pdf.exe" || m.Adjunto.Abrible {
+		t.Errorf("programa: %+v", m.Adjunto)
+	}
+	if _, err = c.CopiaParaAbrir(ctx, sala, m.ID); err == nil {
+		t.Error("ha abierto un programa")
+	}
+
+	// Un archivo cifrado que no cuadra con su huella no se guarda.
+	if el.orden("recibir", map[string]any{"usuario": "ana", "sala": sala, "texto": "En la playa"}).Cifrado {
+		m = recibir(map[string]any{"tipo": "m.file", "nombre": "roto.txt", "mime": "text/plain", "datos": []byte("uno dos tres"), "romper": true})
+		dir := t.TempDir()
+		if err = c.GuardarAdjunto(ctx, sala, m.ID, filepath.Join(dir, "roto.txt")); err == nil {
+			t.Error("ha guardado un archivo alterado")
+		}
+		if restos, _ := os.ReadDir(dir); len(restos) != 0 {
+			t.Error("quedan restos de un archivo alterado")
 		}
 	}
 }
