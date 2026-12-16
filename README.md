@@ -2,8 +2,28 @@
 
 Cliente de escritorio para [Matrix](https://matrix.org), sencillo y ligero, para Linux y Windows. Es el compañero de [Charla](https://github.com/jimenezgarciaca/Matrix-app) para Android.
 
-Estado: en prueba técnica, en la rama `prueba-tecnica`.
+Estado: versión 0.1. Envía y recibe texto cifrado de extremo a extremo, con verificación mediante la clave de recuperación, historial, fotos de perfil, marca de leído y buscador de salas. Todavía no tiene avisos, imágenes ni archivos.
+
+## Descarga
+
+Binarios en la release `ultima`: `charla-desktop-linux-amd64` y `charla-desktop-windows-amd64.exe`.
+
+- Linux: necesita WebKitGTK 4.1 (`sudo apt install libwebkit2gtk-4.1-0`) y un llavero compatible con Secret Service, como GNOME Keyring. Compilado en Ubuntu 24.04.
+
+- Windows: necesita WebView2, incluido en Windows 10 y 11 actualizados. El ejecutable no va firmado, así que SmartScreen avisa la primera vez.
+
+## Datos en el equipo
+
+Los mensajes, las fotos de perfil, las claves y el token de acceso se guardan en una base de datos cifrada con ChaCha20-Poly1305. La clave es aleatoria y está en el llavero del sistema. La contraseña no se guarda. Cerrar sesión lo borra todo.
+
+## Compilación
+
+Go 1.26, un compilador de C y [Wails v2](https://wails.io), sin la CLI de Wails. Los pasos exactos están en `.github/scripts/build.sh`.
+
+`prueba/synapse.sh` ejecuta la prueba de integración: arranca un Synapse temporal y contrasta el cifrado con matrix-js-sdk.
 
 ## Licencia
 
 Apache 2.0. Ver `LICENSE`.
+
+`internal/hicli` procede de [gomuks](https://github.com/gomuks/gomuks) y conserva su licencia MPL 2.0; los cambios están en `internal/hicli/ORIGEN.md`. El binario incluye [mautrix-go](https://github.com/mautrix/go) (MPL 2.0) y [SQLite3 Multiple Ciphers](https://github.com/utelle/SQLite3MultipleCiphers) (MIT).

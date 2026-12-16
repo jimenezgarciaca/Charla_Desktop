@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+  <title>Charla Desktop</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <svg hidden aria-hidden="true">
+    <symbol id="i-buscar" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></symbol>
+    <symbol id="i-candado" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+    <symbol id="i-abierto" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/></symbol>
+    <symbol id="i-enviar" viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-3-7-7-1z"/></symbol>
+    <symbol id="i-bajar" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
+    <symbol id="i-cerrar" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-sinred" viewBox="0 0 24 24"><path d="M3 3l18 18M8.5 16.5a5 5 0 0 1 7 0M5 13a10 10 0 0 1 5-2.7M14 10.3a10 10 0 0 1 5 2.7M12 20h0"/></symbol>
+    <symbol id="i-informe" viewBox="0 0 24 24"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6"/></symbol>
+    <symbol id="i-salir" viewBox="0 0 24 24"><path d="M14 4h5v16h-5M10 8l-4 4 4 4M6 12h9"/></symbol>
+  </svg>
+
+  <main id="p-cargando" class="centro"><p>Abriendo…</p></main>
+
+  <main id="p-inicio" class="centro" hidden>
+    <form id="f-inicio" class="tarjeta" autocomplete="off">
+      <h1>Iniciar sesión</h1>
+      <p id="i-aviso" class="aviso" hidden></p>
+      <label class="campo"><span>Servidor</span><input id="i-servidor" required spellcheck="false" autocapitalize="off" placeholder="example.com"></label>
+      <label class="campo"><span>Usuario</span><input id="i-usuario" required spellcheck="false" autocapitalize="off"></label>
+      <label class="campo"><span>Contraseña</span><input id="i-clave" type="password" required></label>
+      <p id="i-error" class="error" role="alert" hidden></p>
+      <button class="lleno" type="submit">Entrar</button>
+    </form>
+  </main>
+
+  <main id="p-verificar" class="centro" hidden>
+    <form id="f-verificar" class="tarjeta" autocomplete="off">
+      <h1>Verificar esta sesión</h1>
+      <p>Escribe la clave de recuperación de tu cuenta, o la frase si elegiste una. Sin ella no se pueden leer los mensajes cifrados.</p>
+      <p id="v-sinclaves" class="aviso" hidden>La cuenta no tiene clave de recuperación. Créala antes desde Charla o Element.</p>
+      <label class="campo"><span>Clave o frase de recuperación</span><input id="v-clave" type="password" required></label>
+      <p id="v-error" class="error" role="alert" hidden></p>
+      <button class="lleno" type="submit">Verificar</button>
+      <button class="plano" type="button" id="v-salir">Cerrar sesión</button>
+    </form>
+  </main>
+
+  <main id="p-bloqueada" class="centro" hidden>
+    <div class="tarjeta">
+      <h1>No se pueden abrir los datos</h1>
+      <p id="b-aviso" class="error"></p>
+      <p>Si el llavero del sistema está cerrado, desbloquéalo y vuelve a abrir la app. Si no, borra los datos locales e inicia sesión de nuevo: los mensajes se recuperan del servidor.</p>
+      <button class="lleno" type="button" id="b-borrar">Borrar los datos locales</button>
+    </div>
+  </main>
+
+  <div id="p-lista" class="app" hidden>
+    <aside>
+      <header>
+        <h1>Charla</h1>
+        <button class="icono" type="button" id="m-abrir" aria-label="Menú" aria-haspopup="menu" aria-expanded="false"><svg><use href="#i-menu"/></svg></button>
+        <div id="menu" role="menu" hidden>
+          <p><span id="m-usuario"></span><br><span id="m-version"></span></p>
+          <button type="button" role="menuitem" id="m-diagnostico"><svg><use href="#i-informe"/></svg>Diagnóstico</button>
+          <button type="button" role="menuitem" id="m-salir"><svg><use href="#i-salir"/></svg>Cerrar sesión</button>
+        </div>
+      </header>
+      <label id="buscador">
+        <svg><use href="#i-buscar"/></svg>
+        <input id="buscar" type="text" placeholder="Buscar salas" aria-label="Buscar salas" spellcheck="false" autocomplete="off">
+        <button class="icono" type="button" id="borrar-busqueda" aria-label="Borrar la búsqueda" hidden><svg><use href="#i-cerrar"/></svg></button>
+      </label>
+      <nav id="salas" aria-label="Salas"></nav>
+    </aside>
+    <section>
+      <header id="c-cabecera" hidden>
+        <h2 id="c-nombre"></h2>
+        <p id="c-detalle"><svg><use id="c-candado" href="#i-candado"/></svg><span id="c-texto"></span></p>
+      </header>
+      <div id="sinred" role="status" hidden><svg><use href="#i-sinred"/></svg><span>Sin conexión. Los mensajes guardados se pueden leer.</span></div>
+      <div id="barra" hidden></div>
+      <div id="zona">
+        <div id="mensajes" tabindex="0"><div id="columna"></div></div>
+        <p id="vacio">Elige una sala</p>
+        <button id="bajar" type="button" aria-label="Ir al último mensaje" hidden><svg><use href="#i-bajar"/></svg></button>
+      </div>
+      <form id="redactar" hidden>
+        <textarea id="texto" rows="1" placeholder="Mensaje" aria-label="Mensaje"></textarea>
+        <button class="enviar" type="submit" aria-label="Enviar"><svg><use href="#i-enviar"/></svg></button>
+      </form>
+    </section>
+  </div>
+
+  <dialog id="dialogo">
+    <h2 id="d-titulo"></h2>
+    <p id="d-texto"></p>
+    <pre id="d-informe" hidden></pre>
+    <div class="acciones"><button class="plano" type="button" id="d-no"></button><button class="lleno" type="button" id="d-si"></button></div>
+  </dialog>
+  <dialog id="visor" aria-label="Imagen">
+    <header>
+      <span id="v-nombre"></span><span id="v-nota" role="status"></span>
+      <button type="button" id="v-guardar">Guardar</button>
+      <button class="icono" type="button" id="v-cerrar" aria-label="Cerrar"><svg><use href="#i-cerrar"/></svg></button>
+    </header>
+    <div id="v-hoja"><img id="v-imagen" alt="" draggable="false"></div>
+  </dialog>
+  <div id="nota" role="status" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,218 @@
+name: Compilar
+
+on:
+  push:
+    branches:
+      - main
+      - release-* # cada versión se publica desde su rama antes de unirla a main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  # Una publicación a medias no se cancela.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Secretos en todo el historial. --redact: el registro no muestra lo encontrado.
+  secretos:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: gitleaks
+        run: |
+          go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          "$(go env GOPATH)/bin/gitleaks" git --redact --no-banner --exit-code 1 .
+
+  # Pruebas, compilación y prueba de arranque en Linux y Windows. Sin secretos
+  # y con permisos de lectura. No sube artefactos.
+  verificar:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            plataforma: linux-amd64
+          - os: windows-2025
+            plataforma: windows-amd64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Dependencias de Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev xvfb dbus
+
+      - name: Módulos verificados y go.mod al día
+        run: |
+          if ! go mod tidy -diff > tidy.diff; then
+            # El parche de go.mod y go.sum se publica en anotaciones numeradas de
+            # menos de 3000 caracteres (GitHub corta los mensajes largos) para poder
+            # aplicarlo tal cual. Solo lleva nombres de módulos públicos y sus hashes.
+            awk -v max=3000 '
+              { line = $0; gsub(/%/, "%25", line); line = line "%0A" }
+              length(chunk) + length(line) > max { chunks[++n] = chunk; chunk = "" }
+              { chunk = chunk line }
+              END {
+                if (chunk != "") chunks[++n] = chunk
+                for (i = 1; i <= n; i++) printf "::error title=go mod tidy %d/%d::%s\n", i, n, chunks[i]
+              }' tidy.diff
+            exit 1
+          fi
+          go mod verify
+
+      - name: SQLite con cifrado
+        run: bash build/sqlite.sh "${{ matrix.plataforma }}"
+
+      - name: Pruebas
+        run: |
+          . build/env.sh "${{ matrix.plataforma }}"
+          go test -tags libsqlite3 ./...
+
+      - name: go vet
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then tags=libsqlite3,desktop,production,webkit2_41; else tags=libsqlite3,desktop,production; fi
+          . build/env.sh "${{ matrix.plataforma }}"
+          go vet -tags "$tags" ./...
+
+      - name: Compilar
+        run: bash .github/scripts/build.sh "${{ matrix.plataforma }}"
+
+      - name: Verificar el binario
+        run: bash .github/scripts/verify.sh "${{ matrix.plataforma }}"
+
+      - name: Prueba de arranque (Linux)
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/smoke-linux.sh
+
+      - name: Prueba de arranque (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/scripts/smoke-windows.ps1
+
+  # Sesión completa contra un Synapse de usar y tirar y la criptografía de Element:
+  # cuentas y claves inventadas, sin secretos.
+  integracion:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Servidor y cliente de contraste
+        run: |
+          python3 -m venv "$RUNNER_TEMP/synapse"
+          "$RUNNER_TEMP/synapse/bin/pip" install --quiet -r prueba/requirements.txt
+          npm ci --prefix prueba --ignore-scripts --no-audit --no-fund
+
+      - name: Prueba
+        run: |
+          bash build/sqlite.sh linux-amd64
+          . build/env.sh linux-amd64
+          go test -race -tags libsqlite3 -c -o "$RUNNER_TEMP/chat.test" ./internal/chat
+          cd internal/chat
+          bash ../../prueba/synapse.sh "$RUNNER_TEMP/synapse" "$RUNNER_TEMP/chat.test" -test.v -test.timeout 10m
+
+  # Push a main o a una rama release-*, o ejecución manual: sustituye la release "ultima" (prerelease).
+  preparar-release:
+    if: ${{ github.event_name != 'pull_request' }}
+    needs: [secretos, verificar, integracion]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Sustituir la release "ultima"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RAMA: ${{ github.ref_name }}
+        run: |
+          version="$(tr -d '[:space:]' < VERSION)"
+          gh release delete ultima --yes --cleanup-tag || true
+          gh release create ultima --prerelease --target "$GITHUB_SHA" \
+            --title "Charla Desktop $version $RAMA (${GITHUB_SHA::7})" \
+            --notes "Binarios compilados desde $RAMA en $GITHUB_SHA. Sin firmar: Windows mostrará el aviso de SmartScreen."
+
+  publicar:
+    needs: preparar-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            plataforma: linux-amd64
+            fichero: dist/charla-desktop-linux-amd64
+          - os: windows-2025
+            plataforma: windows-amd64
+            fichero: dist/charla-desktop-windows-amd64.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Dependencias de Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev
+
+      - name: Compilar
+        run: bash .github/scripts/build.sh "${{ matrix.plataforma }}"
+
+      - name: Verificar el binario
+        run: bash .github/scripts/verify.sh "${{ matrix.plataforma }}"
+
+      - name: Subir a la release "ultima"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload ultima "${{ matrix.fichero }}" --clobber
