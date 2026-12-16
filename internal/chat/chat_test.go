@@ -2,17 +2,24 @@ package chat
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"maunium.net/go/mautrix"
+
 	"github.com/jimenezgarciaca/Charla_Desktop/internal/diag"
+	"github.com/jimenezgarciaca/Charla_Desktop/internal/hicli"
 )
 
 func TestNormalizarServidor(t *testing.T) {
@@ -166,6 +173,30 @@ func TestServirAvatares(t *testing.T) {
 			if w.Code != http.StatusNotFound {
 				t.Errorf("%s %s: %d", metodo, ruta, w.Code)
 			}
+		}
+	}
+}
+
+func TestTemporal(t *testing.T) {
+	respuesta := func(n int) error {
+		return fmt.Errorf("failed to send event: %w", mautrix.HTTPError{Response: &http.Response{StatusCode: n}})
+	}
+	for _, v := range []struct {
+		err error
+		si  bool
+	}{
+		{fmt.Errorf("failed to encrypt: %w", mautrix.HTTPError{WrappedError: io.EOF}), true},
+		{context.DeadlineExceeded, true},
+		{respuesta(200), true},
+		{respuesta(429), true},
+		{respuesta(502), true},
+		{respuesta(403), false},
+		{respuesta(413), false},
+		{hicli.ErrRoomNowEncrypted, false},
+		{errors.New("otro"), false},
+	} {
+		if temporal(v.err) != v.si {
+			t.Errorf("%v: %v", v.err, !v.si)
 		}
 	}
 }

@@ -12,6 +12,7 @@ const s = {
   mensajes: [],      // del más antiguo al más reciente
   siguiente: 0,      // posición desde la que pedir lo anterior
   hayMas: false,
+  cortado: false,    // quedaba historial, pero falló al pedirlo
   cargando: false,
   turno: 0,          // cambia al abrir otra sala: descarta respuestas atrasadas
   leidos: new Map(), // último mensaje confirmado de cada sala
@@ -159,8 +160,13 @@ function pintarEstado(e) {
   $("v-sinclaves").hidden = !e.sinClaves;
   $("m-usuario").textContent = e.usuario;
   $("sinred").hidden = e.conexion !== "error";
-  if (e.conexion === "conectada" && conexion !== "conectada") repetirImagenes();
-  conexion = e.conexion;
+  if (e.conexion !== conexion) {
+    conexion = e.conexion;
+    if (s.sala) {
+      if (conexion === "conectada") recuperar();
+      novedades(); // los mensajes sin enviar cambian de estado con la conexión
+    }
+  }
   if (e.fase === fase) return;
   fase = e.fase;
   cerrarSala();
@@ -207,7 +213,7 @@ formulario("f-verificar", "v-error", async () => {
 });
 
 async function salir() {
-  if (!await dialogo("Cerrar sesión", "Se borran los mensajes guardados en este equipo. Siguen en el servidor.", { si: "Cerrar sesión" })) return;
+  if (!await dialogo("Cerrar sesión", "Se borran los mensajes guardados en este equipo, que siguen en el servidor. Los pendientes de enviar se pierden.", { si: "Cerrar sesión" })) return;
   try {
     await api.Logout();
   } catch (e) {
@@ -332,7 +338,7 @@ function pintarCabecera() {
 
 function cerrarSala() {
   s.turno++;
-  Object.assign(s, { sala: null, mensajes: [], siguiente: 0, hayMas: false, cargando: false });
+  Object.assign(s, { sala: null, mensajes: [], siguiente: 0, hayMas: false, cortado: false, cargando: false });
   for (const i of ["c-cabecera", "redactar", "bajar", "barra"]) $(i).hidden = true;
   $("vacio").hidden = false;
   $("texto").value = "";
@@ -487,8 +493,8 @@ function adjunto(m) {
   return archivo(m, b);
 }
 
-// Al volver la conexión se piden de nuevo las que fallaron por la red.
-function repetirImagenes() {
+// Al volver la conexión se pide de nuevo lo que falló: imágenes e historial.
+function recuperar() {
   const pegado = cercaDelFinal(), abajo = caja.scrollHeight - caja.scrollTop;
   for (const m of s.mensajes) {
     if (m.sinVista !== "red") continue;
@@ -496,6 +502,11 @@ function repetirImagenes() {
     repintar(m);
   }
   if (pegado) alFinal(); else caja.scrollTop = caja.scrollHeight - abajo;
+  if (s.cortado) {
+    s.cortado = false;
+    s.hayMas = true;
+    if (caja.scrollTop < 400) anteriores(50);
+  }
 }
 
 // --- Visor
@@ -539,10 +550,10 @@ $("v-imagen").onclick = (ev) => {
 $("v-hoja").onclick = (ev) => { if (ev.target === $("v-hoja")) $("visor").close(); };
 
 function burbuja(m, primero) {
-  const fallido = m.estado === "error";
-  const fila = el("div", ["fila", m.clase, m.propio && "propio", primero && "primero", fallido && "fallido", m.estado === "enviando" && "enviando", m.editado && "editado", m.adjunto && !m.texto && "sinpie"].filter(Boolean).join(" "));
+  const fallido = m.estado === "error", espera = m.estado === "pendiente";
+  const fila = el("div", ["fila", m.clase, m.propio && "propio", primero && "primero", fallido && "fallido", espera && "espera", m.estado === "enviando" && "enviando", m.editado && "editado", m.adjunto && !m.texto && "sinpie"].filter(Boolean).join(" "));
   if (!m.propio) fila.append(primero ? avatar({ nombre: m.autor, color: m.color, url: m.avatar, chico: true }) : el("span", "hueco"));
-  if (fallido && m.txn) {
+  if ((fallido || espera) && m.txn) {
     const accion = (nombre, f) => {
       const b = el("button", "accion", nombre);
       b.type = "button";
@@ -551,13 +562,15 @@ function burbuja(m, primero) {
     };
     fila.append(
       accion("Descartar", async () => {
-        try { await api.Descartar(m.txn); quitar(m); refrescarSalas(); } catch (e) { nota(error(e)); }
-      }),
-      accion("Reintentar", async () => {
+        try { await api.Descartar(m.txn); quitar(m); refrescarSalas(); } catch (e) { nota(error(e)); novedades(); }
+      }));
+    if (fallido) {
+      fila.append(accion("Reintentar", async () => {
         m.estado = "enviando";
         repintar(m);
         try { await api.Reintentar(m.txn); } catch (e) { m.estado = "error"; repintar(m); nota(error(e)); }
       }));
+    }
   }
   const b = el("div", "burbuja");
   if (!m.propio && primero) {
@@ -568,7 +581,7 @@ function burbuja(m, primero) {
   if (m.adjunto) b.append(adjunto(m));
   const cuerpo = el("span", "cuerpo");
   cuerpo.append(m.clase === "texto" || m.adjunto ? conEnlaces(m.texto) : m.texto);
-  const pie = fallido ? "Sin enviar" : (m.editado ? "editado · " : "") + fHora.format(m.hora) + (m.estado === "enviando" ? " · enviando" : "");
+  const pie = fallido ? "Sin enviar" : espera ? "Pendiente de enviar" : (m.editado ? "editado · " : "") + fHora.format(m.hora) + (m.estado === "enviando" ? " · enviando" : "");
   b.append(cuerpo, el("span", "pie", pie));
   fila.append(b);
   return fila;
@@ -630,7 +643,7 @@ async function anteriores(limite) {
     if (primero && nuevos.length) repintar(primero);
     caja.scrollTop = caja.scrollHeight - abajo;
   } catch (e) {
-    if (turno === s.turno) { s.hayMas = false; nota(error(e)); }
+    if (turno === s.turno) { s.hayMas = false; s.cortado = true; nota(error(e)); }
   } finally {
     if (turno === s.turno) { s.cargando = false; $("barra").hidden = true; }
   }
@@ -715,6 +728,8 @@ caja.addEventListener("scroll", () => { if (caja.clientHeight === altura) estaba
 
 // --- Enviar
 
+const avisados = new Map(); // último estado recibido de cada mensaje propio
+
 function ajustar() {
   const t = $("texto");
   t.style.height = "48px";
@@ -738,6 +753,7 @@ $("redactar").addEventListener("submit", async (ev) => {
   try {
     const m = await api.Enviar(s.sala.id, texto);
     if (turno !== s.turno) return;
+    m.estado = avisados.get(m.txn) ?? m.estado; // el aviso puede llegar antes que esta respuesta
     if (!s.mensajes.some((x) => clave(x) === clave(m))) {
       columna.append(tramo([m], s.mensajes.at(-1)));
       s.mensajes.push(m);
@@ -758,9 +774,10 @@ window.runtime.EventsOn("cambio", (c) => {
   if (s.sala && c.salas.includes(s.sala.id)) novedades();
 });
 window.runtime.EventsOn("envio", (e) => {
+  avisados.set(e.txn, e.estado);
   const m = s.mensajes.find((x) => x.txn && x.txn === e.txn);
   if (!m) return;
-  const estado = e.error ? "error" : "enviado";
+  const estado = e.estado;
   if (m.estado === estado) return;
   const pegado = cercaDelFinal();
   m.estado = estado;

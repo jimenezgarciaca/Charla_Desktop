@@ -126,11 +126,6 @@ type Typing struct {
 	event.TypingEventContent
 }
 
-type SendComplete struct {
-	Event *database.Event `json:"event"`
-	Error error           `json:"error"`
-}
-
 type VerificationState struct {
 	IsVerified      bool `json:"is_verified"`
 	StateChecked    bool `json:"state_checked"`

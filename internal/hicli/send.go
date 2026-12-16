@@ -11,9 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
-	"sync"
-	"time"
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/jsontime"
@@ -24,13 +21,13 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/jimenezgarciaca/Charla_Desktop/internal/hicli/database"
-	"github.com/jimenezgarciaca/Charla_Desktop/internal/hicli/jsoncmd"
 )
 
 // SendMessage envía un mensaje ya construido. A diferencia del original, no
 // recibe texto libre ni interpreta órdenes que empiecen por "/": en hicli, una de
-// ellas ("/unencrypted") enviaba sin cifrar en una sala cifrada. antes recibe el
-// identificador del envío justo antes de que empiece.
+// ellas ("/unencrypted") enviaba sin cifrar en una sala cifrada. El mensaje queda
+// guardado como pendiente y lo envía SendPending. antes recibe su identificador justo
+// antes de guardarlo.
 func (h *HiClient) SendMessage(
 	ctx context.Context,
 	roomID id.RoomID,
@@ -97,11 +94,6 @@ func (h *HiClient) MarkRead(ctx context.Context, roomID id.RoomID, eventID id.Ev
 	return nil
 }
 
-func (h *HiClient) SetTyping(ctx context.Context, roomID id.RoomID, timeout time.Duration) error {
-	_, err := h.Client.UserTyping(ctx, roomID, timeout > 0, timeout)
-	return err
-}
-
 func (h *HiClient) SetState(
 	ctx context.Context,
 	roomID id.RoomID,
@@ -127,34 +119,30 @@ func (h *HiClient) SetState(
 	return resp.EventID, nil
 }
 
+// SendErrorPending marca los mensajes que esperan a que se envíen. Cualquier otro texto
+// es el motivo por el que no se han podido enviar.
+const SendErrorPending = "pending"
+
 // ErrRoomNowEncrypted indica que el mensaje pendiente es anterior al cifrado de la sala.
 var ErrRoomNowEncrypted = errors.New("room was encrypted after the message was written")
 
-func (h *HiClient) Resend(ctx context.Context, txnID string) (*database.Event, error) {
-	dbEvt, err := h.DB.Event.GetByTransactionID(ctx, txnID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get event by transaction ID: %w", err)
-	} else if dbEvt == nil {
-		return nil, fmt.Errorf("unknown transaction ID")
-	} else if dbEvt.ID != "" && !strings.HasPrefix(dbEvt.ID.String(), "~") {
-		return nil, fmt.Errorf("event was already sent successfully")
-	}
+// SendPending hace un intento de enviar un mensaje guardado. Si falla sigue pendiente:
+// quien llama decide si se repite.
+func (h *HiClient) SendPending(ctx context.Context, dbEvt *database.Event) error {
 	room, err := h.DB.Room.Get(ctx, dbEvt.RoomID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get room metadata: %w", err)
+		return fmt.Errorf("failed to get room metadata: %w", err)
 	} else if room == nil {
-		return nil, fmt.Errorf("unknown room")
+		return fmt.Errorf("unknown room")
 	}
 	if room.EncryptionEvent != nil && dbEvt.Decrypted == nil && dbEvt.Type != event.EventReaction.Type {
-		// Se escribió antes de que la sala se cifrara: reenviarlo lo mandaría en claro.
-		return nil, ErrRoomNowEncrypted
+		// Se escribió antes de que la sala se cifrara: enviarlo lo mandaría en claro.
+		return ErrRoomNowEncrypted
 	}
-	dbEvt.SendError = ""
-	go h.actuallySend(context.WithoutCancel(ctx), room, dbEvt)
-	return dbEvt, nil
+	return h.actuallySend(ctx, room, dbEvt)
 }
 
-// send guarda el mensaje y lo envía en segundo plano. No hay forma de pedir que
+// send guarda el mensaje como pendiente. No hay forma de pedir que
 // vaya sin cifrar: si la sala está cifrada, se cifra o falla.
 func (h *HiClient) send(
 	ctx context.Context,
@@ -178,7 +166,7 @@ func (h *HiClient) send(
 		Unsigned:        []byte("{}"),
 		TransactionID:   txnID,
 		DecryptionError: "",
-		SendError:       "not sent",
+		SendError:       SendErrorPending,
 		Reactions:       map[string]int{},
 	}
 	if room.EncryptionEvent != nil && evtType != event.EventReaction {
@@ -201,6 +189,9 @@ func (h *HiClient) send(
 	var inlineImages []id.ContentURI
 	mautrixEvt := dbEvt.AsRawMautrix()
 	dbEvt.LocalContent, inlineImages = h.calculateLocalContent(ctx, dbEvt, mautrixEvt)
+	if antes != nil {
+		antes(txnID)
+	}
 	_, err = h.DB.Event.Insert(ctx, dbEvt)
 	if err != nil {
 		return nil, fmt.Errorf("failed to insert event into database: %w", err)
@@ -209,98 +200,41 @@ func (h *HiClient) send(
 	for _, uri := range inlineImages {
 		h.addMediaCache(ctx, dbEvt.RowID, uri.CUString(), nil, nil, "")
 	}
-	ctx = context.WithoutCancel(ctx)
-	go func() {
-		err := h.SetTyping(ctx, room.ID, 0)
-		if err != nil {
-			zerolog.Ctx(ctx).Err(err).Msg("Failed to stop typing while sending message")
-		}
-	}()
-	if antes != nil {
-		antes(txnID)
-	}
-	go h.actuallySend(ctx, room, dbEvt)
 	return dbEvt, nil
 }
 
-func (h *HiClient) getSendLock(roomID id.RoomID) *sync.Mutex {
-	h.sendLockLock.Lock()
-	defer h.sendLockLock.Unlock()
-	l, ok := h.sendLock[roomID]
-	if !ok {
-		l = &sync.Mutex{}
-		h.sendLock[roomID] = l
-	}
-	return l
-}
-
-func (h *HiClient) actuallySend(
-	ctx context.Context,
-	room *database.Room,
-	dbEvt *database.Event,
-) {
-	l := h.getSendLock(room.ID)
-	l.Lock()
-	defer l.Unlock()
-	var err error
-	defer func() {
-		if dbEvt.SendError != "" {
-			err2 := h.DB.Event.UpdateSendError(ctx, dbEvt.RowID, dbEvt.SendError)
-			if err2 != nil {
-				zerolog.Ctx(ctx).Err(err2).AnErr("send_error", err).
-					Msg("Failed to update send error in database after sending failed")
-			}
-		}
-		h.EventHandler(&jsoncmd.SendComplete{
-			Event: dbEvt,
-			Error: err,
-		})
-	}()
-	var sendContent json.RawMessage
+func (h *HiClient) actuallySend(ctx context.Context, room *database.Room, dbEvt *database.Event) error {
 	if dbEvt.Decrypted != nil && len(dbEvt.Content) <= 2 {
-		var encryptedContent *event.EncryptedEventContent
 		// El tipo que se cifra es el del mensaje original. El de fuera ya es
 		// m.room.encrypted, y con él los demás clientes no muestran el mensaje.
-		encryptedContent, err = h.Encrypt(ctx, room, event.Type{Type: dbEvt.DecryptedType, Class: event.MessageEventType}, dbEvt.Decrypted)
+		encryptedContent, err := h.Encrypt(ctx, room, event.Type{Type: dbEvt.DecryptedType, Class: event.MessageEventType}, dbEvt.Decrypted)
 		if err != nil {
-			dbEvt.SendError = fmt.Sprintf("failed to encrypt: %v", err)
-			zerolog.Ctx(ctx).Err(err).Msg("Failed to encrypt event")
-			return
+			return fmt.Errorf("failed to encrypt: %w", err)
 		}
 		dbEvt.MegolmSessionID = encryptedContent.SessionID
 		dbEvt.Content, err = json.Marshal(encryptedContent)
 		if err != nil {
-			dbEvt.SendError = fmt.Sprintf("failed to marshal encrypted content: %v", err)
-			zerolog.Ctx(ctx).Err(err).Msg("Failed to marshal encrypted content")
-			return
+			return fmt.Errorf("failed to marshal encrypted content: %w", err)
 		}
-		sendContent = dbEvt.Content
 		err = h.DB.Event.UpdateEncryptedContent(ctx, dbEvt)
 		if err != nil {
-			dbEvt.SendError = fmt.Sprintf("failed to save event after encryption: %v", err)
-			zerolog.Ctx(ctx).Err(err).Msg("Failed to save event after encryption")
-			return
+			return fmt.Errorf("failed to save event after encryption: %w", err)
 		}
-	} else {
-		sendContent = dbEvt.Content
 	}
-	var resp *mautrix.RespSendEvent
-	req := mautrix.ReqSendEvent{
+	resp, err := h.Client.SendMessageEvent(ctx, room.ID, event.Type{Type: dbEvt.Type, Class: event.MessageEventType}, dbEvt.Content, mautrix.ReqSendEvent{
 		TransactionID: dbEvt.TransactionID,
 		DontEncrypt:   true,
-	}
-	evtType := event.Type{Type: dbEvt.Type, Class: event.MessageEventType}
-	resp, err = h.Client.SendMessageEvent(ctx, room.ID, evtType, sendContent, req)
+	})
 	if err != nil {
-		dbEvt.SendError = err.Error()
-		err = fmt.Errorf("failed to send event: %w", err)
-		return
+		return fmt.Errorf("failed to send event: %w", err)
 	}
 	dbEvt.ID = resp.EventID
-	err = h.DB.Event.UpdateID(ctx, dbEvt.RowID, dbEvt.ID)
+	// El servidor ya lo tiene: se anota aunque entre tanto se haya cancelado.
+	err = h.DB.Event.UpdateID(context.WithoutCancel(ctx), dbEvt.RowID, dbEvt.ID)
 	if err != nil {
-		err = fmt.Errorf("failed to update event ID in database: %w", err)
+		return fmt.Errorf("failed to update event ID in database: %w", err)
 	}
+	return nil
 }
 
 func (h *HiClient) Encrypt(ctx context.Context, room *database.Room, evtType event.Type, content any) (encrypted *event.EncryptedEventContent, err error) {

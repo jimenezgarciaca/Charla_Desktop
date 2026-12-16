@@ -12,6 +12,10 @@ No se sigue al proyecto original. Cambios:
 
 - Mensajes que no han llegado al servidor: se pueden consultar y borrar.
 
-- Reenvío: si el primer intento falló antes de cifrar, el mensaje se cifra con su tipo. El original usaba `m.room.encrypted` y nadie podía leerlo. Además, un mensaje escrito antes de que la sala se cifrara no se reenvía en claro.
+- Envío: los mensajes se guardan como pendientes y se envían de uno en uno con `SendPending`; de repetir se encarga quien llama. El original los enviaba en segundo plano y no repetía los que fallaban.
+
+- Reenvío: si el primer intento falló antes de cifrar, el mensaje se cifra con su tipo. El original usaba `m.room.encrypted` y nadie podía leerlo. Además, un mensaje escrito antes de que la sala se cifrara no se envía en claro.
+
+- Conexiones: solo HTTP/1.1, y al cerrarlas se tira lo que no haya salido, para que un mensaje descartado no llegue después.
 
 - Ediciones: incluyen el texto alternativo que pide la especificación de Matrix.

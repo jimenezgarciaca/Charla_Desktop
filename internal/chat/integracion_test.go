@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
 	"github.com/jimenezgarciaca/Charla_Desktop/internal/diag"
@@ -141,6 +142,16 @@ func todos(t *testing.T, c *Client, sala id.RoomID) []Mensaje {
 	}
 }
 
+// ultimos devuelve lo que la ventana pide al abrir la sala, sin contactar con el servidor.
+func ultimos(t *testing.T, c *Client, sala id.RoomID) []Mensaje {
+	t.Helper()
+	p, err := c.Mensajes(t.Context(), sala, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p.Mensajes
+}
+
 func contiene(ms []Mensaje, texto string) *Mensaje {
 	for i := range ms {
 		if ms[i].Texto == texto {
@@ -156,6 +167,7 @@ func TestContraElement(t *testing.T) {
 		t.Skip("sin servidor de prueba")
 	}
 	ctx := context.Background()
+	corte := nuevaRed(t, servidor)
 	el := nuevoElement(t)
 	ana := el.orden("entrar", map[string]any{"usuario": "ana", "principal": true})
 	bea := el.orden("entrar", map[string]any{"usuario": "bea"})
@@ -190,13 +202,13 @@ func TestContraElement(t *testing.T) {
 	if f := c.Estado().Fase; f != FaseInicio {
 		t.Fatal("fase inicial:", f)
 	}
-	if err := c.Login(ctx, servidor, "ana", "otra"); err == nil || !strings.Contains(err.Error(), "incorrectos") {
+	if err := c.Login(ctx, corte.direccion(), "ana", "otra"); err == nil || !strings.Contains(err.Error(), "incorrectos") {
 		t.Fatal("contraseña incorrecta:", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, fichero)); !os.IsNotExist(err) {
 		t.Fatal("quedan datos tras un inicio fallido")
 	}
-	if err := c.Login(ctx, servidor, "ana", "clave-ana"); err != nil {
+	if err := c.Login(ctx, corte.direccion(), "ana", "clave-ana"); err != nil {
 		t.Fatal(err)
 	}
 	if f := c.Estado().Fase; f != FaseVerificar {
@@ -280,52 +292,85 @@ func TestContraElement(t *testing.T) {
 	esperar(t, "contador a cero", noLeidos(0))
 	el.orden("leidoPor", map[string]any{"usuario": "bea", "lector": ana.Usuario, "sala": sala, "texto": "Sin leer 2"})
 
-	// Sin red, espera a que el mensaje quede como no enviado.
-	sinRed := func(sala id.RoomID, textos ...string) {
+	estado := func(sala id.RoomID, texto, quiere string) Mensaje {
 		t.Helper()
-		h, _ := c.backend()
-		buena, reintentos := h.Client.HomeserverURL, h.Client.DefaultHTTPRetries
-		h.Client.HomeserverURL = &url.URL{Scheme: "https", Host: "localhost:1"}
-		h.Client.DefaultHTTPRetries = 0
+		var m *Mensaje
+		esperar(t, texto+": "+quiere, func() bool {
+			m = contiene(ultimos(t, c, sala), texto)
+			return m != nil && m.Estado == quiere
+		})
+		return *m
+	}
+	// Tienen que leerlo las otras dos sesiones: no basta con que la nuestra lo dé por enviado.
+	leido := func(sala id.RoomID, texto string, cifrado bool) {
+		t.Helper()
+		for _, u := range []string{"ana", "bea"} {
+			if r := el.orden("recibir", map[string]any{"usuario": u, "sala": sala, "texto": texto}); r.Cifrado != cifrado {
+				t.Errorf("%s: cifrado=%v", texto, r.Cifrado)
+			}
+		}
+		estado(sala, texto, EstadoEnviado)
+	}
+	mandar := func(sala id.RoomID, textos ...string) {
+		t.Helper()
 		for _, s := range textos {
 			if _, err := c.Enviar(ctx, sala, s); err != nil {
 				t.Fatal(err)
 			}
-			esperar(t, "envío fallido", func() bool {
-				m := contiene(todos(t, c, sala), s)
-				return m != nil && m.Estado == "error"
-			})
-		}
-		h.Client.HomeserverURL, h.Client.DefaultHTTPRetries = buena, reintentos
-	}
-	// Reintentar: tienen que leerlo las otras dos sesiones, no basta con que la
-	// nuestra lo dé por enviado.
-	reintentar := func(sala id.RoomID, texto string, cifrado bool) {
-		t.Helper()
-		m := contiene(todos(t, c, sala), texto)
-		if m == nil || m.Estado != "error" {
-			t.Fatalf("mensaje sin enviar: %+v", m)
-		}
-		if err := c.Reintentar(ctx, m.Txn); err != nil {
-			t.Fatal(err)
-		}
-		esperar(t, "reenvío confirmado", func() bool {
-			v := contiene(todos(t, c, sala), texto)
-			return v != nil && v.Estado == "enviado"
-		})
-		for _, u := range []string{"ana", "bea"} {
-			if r := el.orden("recibir", map[string]any{"usuario": u, "sala": sala, "texto": texto}); r.Cifrado != cifrado {
-				t.Errorf("reenvío cifrado=%v", r.Cifrado)
-			}
 		}
 	}
-	// Primer envío en una sala cifrada y sin red: falla antes de cifrar, porque
-	// todavía no se ha podido repartir la clave de sala.
-	sinRed(sala, "Sin red y sin clave de sala")
-	reintentar(sala, "Sin red y sin clave de sala", true)
+
+	// Primer envío en una sala cifrada y sin red: falla antes de cifrar, porque todavía no
+	// se ha podido repartir la clave de sala. Al volver la red sale solo y en orden.
+	corte.poner("cortada")
+	mandar(sala, "Sin clave 1", "Sin clave 2", "Sin clave 3")
+	estado(sala, "Sin clave 1", EstadoPendiente)
+	corte.poner("")
+	for _, s := range []string{"Sin clave 1", "Sin clave 2", "Sin clave 3"} {
+		leido(sala, s, true)
+	}
+	if o := el.orden("orden", map[string]any{"usuario": "bea", "sala": sala, "empieza": "Sin clave"}).Nombres; !slices.Equal(o, []string{"Sin clave 1", "Sin clave 2", "Sin clave 3"}) {
+		t.Error("desordenados:", o)
+	}
 	// Con la clave ya repartida falla después de cifrar.
-	sinRed(sala, "Sin red y con clave de sala")
-	reintentar(sala, "Sin red y con clave de sala", true)
+	corte.poner("cortada")
+	mandar(sala, "Con clave de sala")
+	estado(sala, "Con clave de sala", EstadoPendiente)
+	corte.poner("")
+	leido(sala, "Con clave de sala", true)
+
+	// Corte en el que el servidor deja de contestar, con las conexiones abiertas: se puede
+	// descartar un mensaje en pleno envío, y el siguiente sale al volver la red.
+	corte.poner("muda")
+	mandar(sala, "Descartado en pleno envío", "Después del descartado")
+	time.Sleep(time.Second)
+	antes := time.Now()
+	if err := c.Descartar(ctx, estado(sala, "Descartado en pleno envío", EstadoEnviando).Txn); err != nil || time.Since(antes) > 2*time.Second {
+		t.Error("descartar:", err, time.Since(antes))
+	}
+	time.Sleep(time.Second)
+	corte.poner("")
+	leido(sala, "Después del descartado", true)
+
+	// Un mensaje que el servidor rechaza no se repite solo.
+	h, _ := c.backend()
+	grande := strings.Repeat("x", 70_000)
+	e, err := h.SendMessage(h.Log.WithContext(ctx), abierta, event.MessageEventContent{MsgType: event.MsgText, Body: grande}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.laCola().despertar()
+	estado(abierta, grande, EstadoError)
+	mandar(abierta, "Después del rechazado") // no bloquea a los siguientes
+	leido(abierta, "Después del rechazado", false)
+	if err = c.Reintentar(ctx, e.TransactionID); err != nil {
+		t.Error(err)
+	}
+	time.Sleep(time.Second)
+	estado(abierta, grande, EstadoError)
+	if err = c.Descartar(ctx, e.TransactionID); err != nil || contiene(ultimos(t, c, abierta), grande) != nil {
+		t.Error("no se descartó:", err)
+	}
 
 	// Enviar: lo leen nuestra otra sesión y la otra persona, y va cifrado.
 	enviar := func(sala id.RoomID, texto string) respuesta {
@@ -365,11 +410,17 @@ func TestContraElement(t *testing.T) {
 	probarAdjuntos(t, c, el, sala)
 	probarAdjuntos(t, c, el, abierta)
 
-	// Sin red: los mensajes quedan sin enviar y siguen ahí al volver a abrir.
-	sinRed(abierta, "Se queda", "Se descarta")
-	sinRed(sala, "Se queda cifrado")
+	// Sin red: los mensajes quedan pendientes y salen al volver a abrir.
+	corte.poner("cortada")
+	mandar(sala, "Se queda cifrado")
+	mandar(abierta, "Se descarta", "Se queda")
+	estado(sala, "Se queda cifrado", EstadoPendiente)
+	descartado := contiene(ultimos(t, c, abierta), "Se descarta").Txn
+	if err := c.Descartar(ctx, descartado); err != nil || contiene(ultimos(t, c, abierta), "Se descarta") != nil {
+		t.Error("no se descartó:", err)
+	}
 
-	// Cerrar y volver a abrir: la sesión sigue y llega lo enviado entre tanto.
+	// Cerrar y volver a abrir, aún sin red: la sesión sigue y llega lo enviado entre tanto.
 	if copias, _ := os.ReadDir(filepath.Join(dir, carpetaAbiertos)); len(copias) == 0 {
 		t.Error("no hay copias abiertas: la comprobación siguiente no sirve")
 	}
@@ -380,41 +431,41 @@ func TestContraElement(t *testing.T) {
 	el.orden("enviar", map[string]any{"usuario": "bea", "sala": sala, "textos": []string{"Con la app cerrada"}})
 	c = nuevo()
 	c.Start(ctx)
+	estado(sala, "Se queda cifrado", EstadoPendiente)
+	corte.poner("")
 	if e := c.Estado(); e.Fase != FaseLista || e.Usuario != ana.Usuario {
 		t.Fatalf("al volver a abrir: %+v", e)
 	}
 	esperar(t, "mensaje recibido con la app cerrada", func() bool { return contiene(todos(t, c, sala), "Con la app cerrada") != nil })
 	enviar(sala, "Después de reabrir")
-	m := contiene(todos(t, c, abierta), "Se descarta")
-	if m == nil || m.Estado != "error" {
-		t.Fatalf("mensaje sin enviar tras reabrir: %+v", m)
+	leido(sala, "Se queda cifrado", true)
+	leido(abierta, "Se queda", false)
+	if contiene(todos(t, c, sala), "Descartado en pleno envío") != nil || contiene(todos(t, c, abierta), "Se descarta") != nil {
+		t.Error("se ha enviado un mensaje descartado")
 	}
-	if err := c.Descartar(ctx, m.Txn); err != nil || contiene(todos(t, c, abierta), "Se descarta") != nil {
-		t.Error("no se descartó:", err)
-	}
-	reintentar(sala, "Se queda cifrado", true)
-	reintentar(abierta, "Se queda", false)
-	m = contiene(todos(t, c, abierta), "Se queda")
 	// Un mensaje enviado no se puede descartar.
-	if err := c.Descartar(ctx, m.Txn); err != nil || contiene(todos(t, c, abierta), "Se queda") == nil {
+	if err := c.Descartar(ctx, estado(abierta, "Se queda", EstadoEnviado).Txn); err == nil || contiene(todos(t, c, abierta), "Se queda") == nil {
 		t.Error("descartó un mensaje enviado:", err)
 	}
 
 	// Lo escrito antes de cifrar la sala no sale después en claro.
-	sinRed(abierta, "Escrito en claro")
+	c.mu.Lock()
+	c.conexion = "error" // la cola no intenta nada hasta la siguiente sincronización
+	c.mu.Unlock()
+	mandar(abierta, "Escrito en claro")
 	el.orden("cifrarSala", map[string]any{"usuario": "ana", "sala": abierta})
 	esperar(t, "sala cifrada", func() bool {
 		salas, _ = c.Salas(ctx)
 		return !slices.ContainsFunc(salas, func(s Sala) bool { return !s.Cifrada })
 	})
-	m = contiene(todos(t, c, abierta), "Escrito en claro")
-	if err := c.Reintentar(ctx, m.Txn); err == nil || !strings.Contains(err.Error(), "se ha cifrado") {
+	estado(abierta, "Escrito en claro", EstadoPendiente)
+	c.ponerConexion("conectada")
+	claro := estado(abierta, "Escrito en claro", EstadoError)
+	if err := c.Reintentar(ctx, claro.Txn); err == nil || !strings.Contains(err.Error(), "se ha cifrado") {
 		t.Error("reenvío en claro en una sala cifrada:", err)
 	}
-	if m = contiene(todos(t, c, abierta), "Escrito en claro"); m == nil || m.Estado != "error" {
-		t.Errorf("el mensaje no se conserva: %+v", m)
-	}
 	enviar(abierta, "Ahora cifrado")
+	estado(abierta, "Escrito en claro", EstadoError)
 
 	informe := log.Report("prueba", c.Diagnostico(ctx))
 	t.Log("\n" + informe)
@@ -424,7 +475,7 @@ func TestContraElement(t *testing.T) {
 		}
 	}
 	// Textos largos: tres o cuatro letras salen por azar en un megabyte cifrado.
-	h, _ := c.backend()
+	h, _ = c.backend()
 	sinClaro(t, dir, "Mensaje antiguo", "Bea García", "\x89PNG\r\n\x1a\n", ana.Usuario, servidor, h.Account.AccessToken)
 
 	if err := c.Logout(ctx); err != nil {

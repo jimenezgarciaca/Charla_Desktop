@@ -1,5 +1,13 @@
 # Cambios
 
+## 0.1.3
+
+- Un mensaje escrito sin conexión queda «Pendiente de enviar» y sale solo al volver la red, en orden y aunque se haya cerrado la app. «Sin enviar» queda para los que rechaza el servidor.
+
+- Corregido: un mensaje descartado en pleno envío podía llegar al volver la conexión.
+
+- Corregido: si se pedía historial antiguo sin conexión, no se volvía a cargar hasta reabrir la sala.
+
 ## 0.1.2
 
 - Imágenes en la conversación, también las cifradas. Al pulsarlas se abren a tamaño completo, con un clic para ampliar.

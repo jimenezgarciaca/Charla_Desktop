@@ -49,7 +49,7 @@ type Mensaje struct {
 	Clase   string     `json:"clase"` // texto, imagen, archivo, adjunto (sin nada que descargar), eliminado o ilegible
 	Editado bool       `json:"editado"`
 	Adjunto *Adjunto   `json:"adjunto"` // en imagen y archivo; Texto es el pie
-	// Estado de los propios: enviado, enviando o error.
+	// Estado de los propios: enviado, enviando, pendiente o error.
 	Estado string `json:"estado"`
 }
 
@@ -58,13 +58,6 @@ type Pagina struct {
 	Mensajes  []Mensaje `json:"mensajes"`
 	Siguiente int64     `json:"siguiente"` // para pedir lo anterior
 	HayMas    bool      `json:"hayMas"`
-}
-
-// Envio es el resultado de enviar un mensaje.
-type Envio struct {
-	Txn   string    `json:"txn"`
-	Sala  id.RoomID `json:"sala"`
-	Error bool      `json:"error"`
 }
 
 // Salas devuelve las conversaciones, la más reciente primero.
@@ -221,14 +214,7 @@ func (c *Client) mensaje(ctx context.Context, h *hicli.HiClient, e *database.Eve
 		m.Fila = 0
 	}
 	if m.Propio {
-		switch {
-		case !strings.HasPrefix(e.ID.String(), "~"):
-			m.Estado = "enviado"
-		case c.seEnvia(e.TransactionID):
-			m.Estado = "enviando"
-		default:
-			m.Estado = "error"
-		}
+		m.Estado = c.estadoEnvio(e)
 	}
 	return m, true
 }
@@ -307,44 +293,17 @@ func (c *Client) Enviar(ctx context.Context, sala id.RoomID, txt string) (*Mensa
 	} else if len(txt) > maxTexto {
 		return nil, fmt.Errorf("el mensaje es demasiado largo (%d caracteres)", utf8.RuneCountInString(txt))
 	}
+	q := c.laCola()
 	e, err := h.SendMessage(h.Log.WithContext(ctx), sala, event.MessageEventContent{MsgType: event.MsgText, Body: txt}, nil, func(txn string) {
-		c.ponerEnviando(txn, true)
+		q.marcarNuevo(txn, true)
 	})
 	if err != nil {
 		c.log.Add("envío: " + err.Error())
 		return nil, traducir(err)
 	}
 	m, _ := c.mensaje(ctx, h, e, map[id.UserID]persona{})
-	m.Estado = "enviando"
+	q.despertar()
 	return &m, nil
-}
-
-// Reintentar vuelve a enviar un mensaje que falló.
-func (c *Client) Reintentar(ctx context.Context, txn string) error {
-	h, err := c.backend()
-	if err != nil {
-		return err
-	}
-	c.ponerEnviando(txn, true)
-	if _, err = h.Resend(h.Log.WithContext(ctx), txn); err != nil {
-		c.ponerEnviando(txn, false)
-	}
-	return traducir(err)
-}
-
-// Descartar borra un mensaje que no se ha podido enviar.
-func (c *Client) Descartar(ctx context.Context, txn string) error {
-	h, err := c.backend()
-	if err != nil {
-		return err
-	}
-	if c.seEnvia(txn) {
-		return errors.New("el mensaje se está enviando")
-	}
-	if err = h.DB.Event.DeleteUnsent(ctx, txn); err != nil {
-		return errors.New("no se pudo descartar el mensaje")
-	}
-	return nil
 }
 
 // MarcarLeido envía la confirmación de lectura hasta el mensaje dado.

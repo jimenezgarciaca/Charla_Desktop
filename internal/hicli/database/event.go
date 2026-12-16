@@ -33,11 +33,13 @@ const (
 		       unread_type, sticky_duration, unknown_top_level
 		FROM event
 	`
-	getEventByRowID                  = getEventBaseQuery + `WHERE rowid = $1`
-	getManyEventsByRowID             = getEventBaseQuery + `WHERE rowid IN (%s)`
-	getEventByID                     = getEventBaseQuery + `WHERE room_id = $1 AND event_id = $2`
-	getEventByTransactionID          = getEventBaseQuery + `WHERE transaction_id = $1`
-	getUnsentEvents                  = getEventBaseQuery + `WHERE room_id = $1 AND substr(event_id, 1, 1) = '~' AND relation_type IS NOT 'm.replace' ORDER BY rowid`
+	getEventByRowID         = getEventBaseQuery + `WHERE rowid = $1`
+	getManyEventsByRowID    = getEventBaseQuery + `WHERE rowid IN (%s)`
+	getEventByID            = getEventBaseQuery + `WHERE room_id = $1 AND event_id = $2`
+	getEventByTransactionID = getEventBaseQuery + `WHERE transaction_id = $1`
+	getUnsentEvents         = getEventBaseQuery + `WHERE room_id = $1 AND substr(event_id, 1, 1) = '~' AND relation_type IS NOT 'm.replace' ORDER BY rowid`
+	// '~' encabeza los identificadores provisionales; así se usa el índice.
+	getPendingEvent                  = getEventBaseQuery + `WHERE event_id >= '~' AND send_error = $1 ORDER BY rowid LIMIT 1`
 	deleteUnsentEvent                = `DELETE FROM event WHERE transaction_id = $1 AND substr(event_id, 1, 1) = '~'`
 	getFailedEventsByMegolmSessionID = getEventBaseQuery + `
 		WHERE room_id = $1 AND megolm_session_id = $2 AND decryption_error IS NOT NULL
@@ -143,6 +145,11 @@ func (eq *EventQuery) GetByTransactionID(ctx context.Context, txnID string) (*Ev
 // GetUnsent devuelve los mensajes propios de una sala que no han llegado al servidor.
 func (eq *EventQuery) GetUnsent(ctx context.Context, roomID id.RoomID) ([]*Event, error) {
 	return eq.QueryMany(ctx, getUnsentEvents, roomID)
+}
+
+// GetPending devuelve el mensaje más antiguo, de cualquier sala, cuyo estado es el dado.
+func (eq *EventQuery) GetPending(ctx context.Context, sendError string) (*Event, error) {
+	return eq.QueryOne(ctx, getPendingEvent, sendError)
 }
 
 // DeleteUnsent borra un mensaje que no ha llegado al servidor. Uno enviado no se toca.

@@ -88,9 +88,6 @@ type HiClient struct {
 	paginationInterrupterLock sync.Mutex
 	paginationInterrupter     map[id.RoomID]context.CancelCauseFunc
 
-	sendLock     map[id.RoomID]*sync.Mutex
-	sendLockLock sync.Mutex
-
 	directChatLock      sync.RWMutex
 	directChatMalformed bool
 	directChatUsers     event.DirectChatsEventContent
@@ -157,7 +154,6 @@ func New(rawDB, cryptoDB *dbutil.Database, log zerolog.Logger, pickleKey []byte,
 		eventDecryptionWaiters: exsync.NewMap[id.EventID, chan struct{}](),
 		requestQueueWakeup:     make(chan struct{}, 1),
 		paginationInterrupter:  make(map[id.RoomID]context.CancelCauseFunc),
-		sendLock:               make(map[id.RoomID]*sync.Mutex),
 
 		Initialized: exsync.NewEvent(),
 
@@ -172,13 +168,15 @@ func New(rawDB, cryptoDB *dbutil.Database, log zerolog.Logger, pickleKey []byte,
 		UserAgent: mautrix.DefaultUserAgent,
 		Client: &http.Client{
 			Transport: &http.Transport{
-				DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+				DialContext: dial,
 				// This needs to be relatively high to allow initial syncs,
 				// it's lowered after the first sync in postProcessSyncResponse
 				ResponseHeaderTimeout: 300 * time.Second,
 				// Default settings from http.DefaultTransport
-				Proxy:                 http.ProxyFromEnvironment,
-				ForceAttemptHTTP2:     true,
+				Proxy: http.ProxyFromEnvironment,
+				// Con HTTP/2 todas las peticiones comparten conexión y no se podría
+				// abandonar una sin las demás (ver dial).
+				ForceAttemptHTTP2:     false,
 				MaxIdleConns:          5,
 				IdleConnTimeout:       90 * time.Second,
 				TLSHandshakeTimeout:   10 * time.Second,
@@ -207,6 +205,16 @@ func New(rawDB, cryptoDB *dbutil.Database, log zerolog.Logger, pickleKey []byte,
 	c.Crypto.IgnorePostDecryptionParseErrors = true
 	c.Client.Crypto = (*hiCryptoHelper)(c)
 	return c
+}
+
+// dial abre conexiones que, al cerrarse, tiran lo que no haya salido todavía. Sin esto, el
+// sistema sigue intentando entregar durante minutos un mensaje que ya se ha descartado.
+func dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, addr)
+	if tcp, ok := conn.(*net.TCPConn); ok && err == nil {
+		_ = tcp.SetLinger(0)
+	}
+	return conn, err
 }
 
 func (h *HiClient) saveOAuthTokens(ctx context.Context, refreshToken, accessToken string, expiry time.Time) error {

@@ -169,6 +169,9 @@ h2 { font-size: 16px; line-height: 22px; font-weight: 600; }
 .enviando { --pie: 104px; }
 .fallido { --pie: 76px; }
 .fallido .pie { font-size: 12px; font-weight: 500; color: var(--md-error); opacity: 1; }
+.espera { --pie: 122px; }
+.espera > .accion { align-self: center; min-height: 44px; padding: 0 10px; border-radius: 22px; font-weight: 600; color: var(--enlace); }
+.espera > .accion:hover { background: color-mix(in srgb, var(--md-on-surface) 8%, transparent); }
 .fallido .accion { align-self: center; min-height: 44px; padding: 0 10px; border-radius: 22px; font-weight: 600; color: var(--md-error); }
 .fallido .accion:hover { background: color-mix(in srgb, var(--md-error) 10%, transparent); }
 .adjunto .cuerpo, .eliminado .cuerpo, .ilegible .cuerpo { font-style: italic; }

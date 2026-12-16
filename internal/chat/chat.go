@@ -70,10 +70,9 @@ type Client struct {
 	verificada   time.Time
 	primeraCarga time.Duration
 
-	// enviando son los mensajes que se están mandando ahora. Los que quedaron a medias
-	// en otra ejecución no están y se muestran como sin enviar.
-	enviando map[string]bool
-	avatares avatares
+	cola      *cola
+	pararCola context.CancelFunc
+	avatares  avatares
 	// imagenes hace que se preparen de una en una: cada foto ocupa decenas de MB al abrirla.
 	imagenes    chan struct{}
 	descargas   chan struct{}
@@ -222,6 +221,9 @@ func (c *Client) abrir(ctx context.Context, claves secret.Keys) error {
 	c.avatares.olvidar()
 	c.mu.Lock()
 	c.h, c.db, c.conexion = h, db, ""
+	reparto, pararCola := context.WithCancel(context.WithoutCancel(ctx))
+	c.cola, c.pararCola = nuevaCola(), pararCola
+	go c.repartir(reparto, h, c.cola)
 	c.mu.Unlock()
 	return nil
 }
@@ -229,9 +231,13 @@ func (c *Client) abrir(ctx context.Context, claves secret.Keys) error {
 // cerrar para la sincronización y cierra la base de datos.
 func (c *Client) cerrar() {
 	c.mu.Lock()
-	h, db, parar := c.h, c.db, c.parar
-	c.h, c.db, c.parar, c.conexion, c.enviando = nil, nil, nil, "", nil
+	h, db, parar, q, pararCola := c.h, c.db, c.parar, c.cola, c.pararCola
+	c.h, c.db, c.parar, c.conexion, c.cola = nil, nil, nil, "", nil
 	c.mu.Unlock()
+	if q != nil {
+		pararCola()
+		<-q.fin
+	}
 	if parar != nil {
 		parar()
 	}
@@ -357,25 +363,6 @@ func (c *Client) Stop() {
 	c.cerrar()
 }
 
-func (c *Client) ponerEnviando(txn string, si bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !si {
-		delete(c.enviando, txn)
-		return
-	}
-	if c.enviando == nil {
-		c.enviando = map[string]bool{}
-	}
-	c.enviando[txn] = true
-}
-
-func (c *Client) seEnvia(txn string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.enviando[txn]
-}
-
 func (c *Client) ponerConexion(s string) {
 	c.mu.Lock()
 	igual := c.conexion == s
@@ -383,6 +370,9 @@ func (c *Client) ponerConexion(s string) {
 	c.mu.Unlock()
 	if !igual {
 		c.avisar("estado", c.Estado())
+		if s == "conectada" {
+			c.laCola().reconectar()
+		}
 	}
 }
 
@@ -414,12 +404,6 @@ func (c *Client) recibir(evt any) {
 		}
 	case *jsoncmd.EventsDecrypted:
 		c.avisar("cambio", Cambio{Salas: []id.RoomID{evt.RoomID}})
-	case *jsoncmd.SendComplete:
-		if evt.Error != nil {
-			c.log.Add("envío: " + evt.Error.Error())
-		}
-		c.ponerEnviando(evt.Event.TransactionID, false)
-		c.avisar("envio", Envio{Txn: evt.Event.TransactionID, Sala: evt.Event.RoomID, Error: evt.Event.SendError != ""})
 	}
 }
 

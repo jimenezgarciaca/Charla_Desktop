@@ -92,6 +92,10 @@ const ordenes = {
     await c.sendEvent(sala, EventType.RoomMessage, content);
     return {};
   },
+  async orden({ usuario, sala, empieza }) {
+    const t = clientes[usuario].getRoom(sala).getLiveTimeline().getEvents().map((x) => x.getContent()?.body ?? "");
+    return { nombres: t.filter((x) => x.startsWith(empieza)) };
+  },
   async borrarUltimo({ usuario, sala }) {
     const c = clientes[usuario];
     const e = c.getRoom(sala).getLiveTimeline().getEvents().findLast((x) => x.getSender() === c.getUserId() && x.getId().startsWith("$"));
