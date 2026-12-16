@@ -28,9 +28,12 @@ esac
 
 rm -rf "$out"
 mkdir -p "$out"
-curl -fsSL --retry 3 -o "$out/src.zip" "$url"
-echo "$sha256  $out/src.zip" | sha256sum -c - > /dev/null
-unzip -q -o "$out/src.zip" sqlite3mc_amalgamation.c sqlite3mc_amalgamation.h sqlite3.h -d "$out"
+cd "$out" # rutas relativas: las de Git Bash no le valen a Python ni a gcc en Windows
+curl -fsSL --retry 3 -o src.zip "$url"
+echo "$sha256  src.zip" | sha256sum -c - > /dev/null
+py="$(command -v python3 || command -v python)"
+"$py" -c 'import sys, zipfile
+zipfile.ZipFile("src.zip").extractall(".", sys.argv[1:])' sqlite3mc_amalgamation.c sqlite3mc_amalgamation.h sqlite3.h
 
 # Solo ChaCha20-Poly1305. Los ficheros temporales, siempre en memoria.
 flags=(
@@ -51,7 +54,7 @@ flags=(
   -DHAVE_CIPHER_ASCON128=0
   -DHAVE_CIPHER_AEGIS=0
 )
-"$cc" "${flags[@]}" -c "$out/sqlite3mc_amalgamation.c" -o "$out/sqlite3.o"
-"$ar" rcs "$out/libsqlite3.a" "$out/sqlite3.o"
-rm -f "$out/src.zip" "$out/sqlite3.o" "$out/sqlite3mc_amalgamation.c"
+"$cc" "${flags[@]}" -c sqlite3mc_amalgamation.c -o sqlite3.o
+"$ar" rcs libsqlite3.a sqlite3.o
+rm -f src.zip sqlite3.o sqlite3mc_amalgamation.c
 touch "$mark"
