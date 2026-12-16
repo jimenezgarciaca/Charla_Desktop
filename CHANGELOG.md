@@ -1,5 +1,13 @@
 # Cambios
 
+## 0.3.0
+
+- Envío de imágenes y archivos, hasta diez por mensaje: con el clip, pegando o arrastrándolos a la ventana. Quedan preparados sobre el texto y no salen hasta pulsar «Enviar».
+
+- Las fotos JPEG, PNG y WebP se envían sin ubicación ni datos de la cámara y con un máximo de 2560 px. Los GIF y los demás archivos van tal cual.
+
+- Los adjuntos usan la misma cola que los mensajes: sin conexión esperan, salen en orden al volver la red y se pueden descartar durante la subida.
+
 ## 0.2.1
 
 - Corregido: en Windows no salía el aviso de los mensajes con emojis.

@@ -155,7 +155,12 @@ func (c *Client) NombreAdjunto(ctx context.Context, sala id.RoomID, ev id.EventI
 
 // descargar escribe en w el archivo, ya descifrado. Si devuelve un error, lo escrito no
 // vale: en los cifrados, la integridad solo se conoce al final.
-func (c *Client) descargar(ctx context.Context, h *hicli.HiClient, uri id.ContentURIString, cifrado *event.EncryptedFileInfo, w io.Writer, limite int64) error {
+func (c *Client) descargar(ctx context.Context, h *hicli.HiClient, e *database.Event, uri id.ContentURIString, cifrado *event.EncryptedFileInfo, w io.Writer, limite int64) error {
+	// Un mensaje propio sin enviar tiene el archivo en el equipo. En los demás, esa
+	// dirección no significa nada: no se hace caso a quien la ponga.
+	if cifrado != nil && sinEnviar(e) && c.rutaLocal(cifrado.URL) != "" {
+		return c.leerLocal(cifrado, w, limite)
+	}
 	if cifrado != nil {
 		uri = cifrado.URL
 		if err := cifrado.PrepareForDecryption(); err != nil {
@@ -200,7 +205,7 @@ func (c *Client) GuardarAdjunto(ctx context.Context, sala id.RoomID, ev id.Event
 		return errors.New("no se puede escribir en esa carpeta")
 	}
 	defer os.Remove(f.Name())
-	err = c.descargar(ctx, h, m.URL, m.File, f, maxAdjunto)
+	err = c.descargar(ctx, h, e, m.URL, m.File, f, maxAdjunto)
 	if errCierre := f.Close(); err == nil && errCierre != nil {
 		err = errCierre
 	}

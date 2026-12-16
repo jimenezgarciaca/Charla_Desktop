@@ -18,6 +18,9 @@
     <symbol id="i-cerrar" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
     <symbol id="i-sinred" viewBox="0 0 24 24"><path d="M3 3l18 18M8.5 16.5a5 5 0 0 1 7 0M5 13a10 10 0 0 1 5-2.7M14 10.3a10 10 0 0 1 5 2.7M12 20h0"/></symbol>
     <symbol id="i-informe" viewBox="0 0 24 24"><path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.8 17a1.6 1.6 0 0 1-2.3-2.3l7.3-7.2"/></symbol>
+    <symbol id="i-subir" viewBox="0 0 24 24"><path d="M12 16V5M7 9.5L12 4.5l5 5M5 19h14"/></symbol>
+    <symbol id="i-alerta" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v0"/></symbol>
     <symbol id="i-salir" viewBox="0 0 24 24"><path d="M14 4h5v16h-5M10 8l-4 4 4 4M6 12h9"/></symbol>
   </svg>
 
@@ -87,9 +90,17 @@
         <button id="bajar" type="button" aria-label="Ir al último mensaje" hidden><svg><use href="#i-bajar"/></svg></button>
       </div>
       <form id="redactar" hidden>
-        <textarea id="texto" rows="1" placeholder="Mensaje" aria-label="Mensaje"></textarea>
+        <div id="escribir">
+          <p id="b-fallo" role="alert" hidden><svg><use href="#i-alerta"/></svg><span></span></p>
+          <div id="bandeja" role="group" aria-label="Adjuntos" hidden></div>
+          <div class="campo-texto">
+            <button class="icono" type="button" id="adjuntar" aria-label="Adjuntar"><svg><use href="#i-clip"/></svg></button>
+            <textarea id="texto" rows="1" placeholder="Mensaje" aria-label="Mensaje"></textarea>
+          </div>
+        </div>
         <button class="enviar" type="submit" aria-label="Enviar"><svg><use href="#i-enviar"/></svg></button>
       </form>
+      <div id="soltar" hidden><svg><use href="#i-subir"/></svg><p></p><p>No se envía hasta que pulses Enviar</p></div>
     </section>
   </div>
 

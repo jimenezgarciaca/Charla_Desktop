@@ -10,7 +10,7 @@ No se sigue al proyecto original. Cambios:
 
 - Claves de mensajes: las que no se encuentran en la copia del servidor se vuelven a buscar al conectar y cada cinco minutos. El original no las volvía a buscar.
 
-- Mensajes que no han llegado al servidor: se pueden consultar y borrar.
+- Mensajes que no han llegado al servidor: se pueden consultar, modificar y borrar.
 
 - Envío: los mensajes se guardan como pendientes y se envían de uno en uno con `SendPending`; de repetir se encarga quien llama. El original los enviaba en segundo plano y no repetía los que fallaban.
 
