@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -17,6 +18,7 @@ import (
 	"maunium.net/go/mautrix/id"
 
 	"github.com/jimenezgarciaca/Charla_Desktop/internal/appinfo"
+	"github.com/jimenezgarciaca/Charla_Desktop/internal/avisos"
 	"github.com/jimenezgarciaca/Charla_Desktop/internal/chat"
 	"github.com/jimenezgarciaca/Charla_Desktop/internal/diag"
 	"github.com/jimenezgarciaca/Charla_Desktop/internal/secret"
@@ -28,10 +30,13 @@ type App struct {
 	ctx  context.Context
 	log  diag.Log
 	chat *chat.Client
+
+	avisos    chan any // chat.Aviso o chat.SinAviso
+	mostrados atomic.Int64
 }
 
 // NewApp crea la aplicación.
-func NewApp() *App { return &App{} }
+func NewApp() *App { return &App{avisos: make(chan any, 100)} }
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
@@ -41,8 +46,17 @@ func (a *App) startup(ctx context.Context) {
 		dir = filepath.Join(os.TempDir(), "charla-desktop")
 	}
 	a.chat = chat.New(dir, secret.Keyring{}, &a.log, func(nombre string, datos any) {
-		runtime.EventsEmit(ctx, nombre, datos)
+		switch datos.(type) {
+		case chat.Aviso, chat.SinAviso:
+			select {
+			case a.avisos <- datos:
+			default: // el sistema no responde: mejor perder el aviso que parar los mensajes
+			}
+		default:
+			runtime.EventsEmit(ctx, nombre, datos)
+		}
 	})
+	go a.avisar(dir)
 	go a.chat.Start(ctx)
 }
 
@@ -55,7 +69,67 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.chat.ServeHTTP(w, r)
 }
 
-func (a *App) shutdown(context.Context) { a.chat.Stop() }
+func (a *App) shutdown(context.Context) {
+	a.chat.Stop()
+	cerrado, plazo := make(chan struct{}), time.After(2*time.Second)
+	select {
+	case a.avisos <- cerrado:
+		select {
+		case <-cerrado:
+		case <-plazo:
+		}
+	case <-plazo:
+	}
+}
+
+// avisar muestra los avisos del sistema, de uno en uno.
+func (a *App) avisar(dir string) {
+	var sistema *avisos.Sistema
+	abrir := func() {
+		var err error
+		if sistema, err = avisos.Abrir(icon, dir, a.abrirSala); err != nil {
+			a.log.Add("avisos: " + err.Error())
+			sistema = nil
+		}
+	}
+	abrir()
+	for p := range a.avisos {
+		if cerrado, ok := p.(chan struct{}); ok {
+			if sistema != nil {
+				sistema.Cerrar()
+			}
+			close(cerrado)
+			return
+		}
+		if sistema == nil {
+			abrir() // el escritorio pudo no estar listo al arrancar
+		}
+		if sistema == nil {
+			continue
+		}
+		switch p := p.(type) {
+		case chat.Aviso:
+			if err := sistema.Mostrar(avisos.Aviso{Sala: p.Sala.String(), Titulo: p.Titulo, Texto: p.Texto, Sonido: p.Sonido}); err != nil {
+				a.log.Add("aviso: " + err.Error())
+			} else {
+				a.mostrados.Add(1)
+			}
+		case chat.SinAviso:
+			sistema.Quitar(p.Sala.String())
+		}
+	}
+}
+
+// abrirSala trae la ventana al frente con la sala del aviso pulsado.
+func (a *App) abrirSala(sala string) {
+	a.alFrente()
+	runtime.EventsEmit(a.ctx, "abrir", sala)
+}
+
+func (a *App) alFrente() {
+	runtime.WindowUnminimise(a.ctx)
+	runtime.WindowShow(a.ctx)
+}
 
 // directorio es la carpeta de datos del usuario. En Windows, la local: la itinerante
 // se puede copiar a otros equipos.
@@ -76,8 +150,7 @@ func (a *App) onSecondInstance(options.SecondInstanceData) {
 	if a.ctx == nil {
 		return
 	}
-	runtime.WindowUnminimise(a.ctx)
-	runtime.WindowShow(a.ctx)
+	a.alFrente()
 }
 
 func (a *App) plazo(d time.Duration) (context.Context, context.CancelFunc) {
@@ -141,6 +214,9 @@ func (a *App) MarcarLeido(sala, evento string) error {
 	defer fin()
 	return a.chat.MarcarLeido(ctx, id.RoomID(sala), id.EventID(evento))
 }
+
+// Viendo indica la sala que se tiene delante, o "" si la ventana no está activa.
+func (a *App) Viendo(sala string) { a.chat.Viendo(id.RoomID(sala)) }
 
 // Descartar borra un mensaje que no se ha podido enviar.
 func (a *App) Descartar(txn string) error {
@@ -234,6 +310,7 @@ func (a *App) Diagnostico(pintados int) string {
 	datos = append(datos,
 		[2]string{"Memoria de Go", fmt.Sprintf("%d MiB", m.Sys/(1<<20))},
 		[2]string{"Mensajes en la ventana", fmt.Sprint(pintados)},
+		[2]string{"Avisos mostrados", fmt.Sprint(a.mostrados.Load())},
 	)
 	return a.log.Report(appinfo.Display(), datos)
 }
