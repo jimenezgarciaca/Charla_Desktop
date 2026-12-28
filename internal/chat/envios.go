@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
 	"github.com/jimenezgarciaca/Charla_Desktop/internal/diag"
@@ -36,6 +37,8 @@ type Envio struct {
 	Txn    string    `json:"txn"`
 	Sala   id.RoomID `json:"sala"`
 	Estado string    `json:"estado"`
+	// Evento es el mensaje al que afecta, si lo enviado es una edición o una reacción.
+	Evento id.EventID `json:"evento"`
 }
 
 // Subida avisa de cuánto se ha subido del archivo de un mensaje, en tanto por ciento.
@@ -232,13 +235,18 @@ func (c *Client) intentar(ctx context.Context, h *hicli.HiClient, q *cola, t *tr
 		err = h.SendPending(intento, e)
 	}
 	q.marcarNuevo(txn, false)
-	envio := Envio{Txn: txn, Sala: e.RoomID, Estado: EstadoEnviado}
+	envio := Envio{Txn: txn, Sala: e.RoomID, Estado: EstadoEnviado, Evento: destino(ctx, h, e)}
 	if err != nil {
 		c.log.Add("envío: " + err.Error())
 		envio.Estado = EstadoPendiente
 		if !temporal(err) {
 			envio.Estado = EstadoError
-			if err = h.DB.Event.UpdateSendError(ctx, e.RowID, "rejected: "+diag.Clean(err.Error())); err != nil {
+			if e.Type == event.EventReaction.Type || e.Type == event.EventRedaction.Type {
+				// No hay nada que reintentar ni que conservar: vuelve a como estaba.
+				if err = h.DB.Event.DeleteUnsent(ctx, txn); err != nil {
+					c.log.Add("deshacer reacción: " + err.Error())
+				}
+			} else if err = h.DB.Event.UpdateSendError(ctx, e.RowID, "rejected: "+diag.Clean(err.Error())); err != nil {
 				c.log.Add("anotar envío rechazado: " + err.Error())
 				envio.Estado = EstadoPendiente
 			}

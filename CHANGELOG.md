@@ -1,5 +1,27 @@
 # Cambios
 
+## 0.4.0
+
+- Responder, editar y reaccionar, con los botones que salen al pasar el ratón por un mensaje o con el botón derecho. La respuesta muestra el mensaje citado y, al pulsarlo, se va a él.
+
+- Reacciones debajo de cada mensaje, con los nombres al pasar el ratón. Pulsar una la suma o retira la propia.
+
+- Selector de emojis, con buscador en español, para reaccionar y para escribir.
+
+- Menciones con @ y formato: **negrita**, *cursiva* o _cursiva_ y [texto](https://…). El formato que envían otros clientes también se ve.
+
+- Una marca en los mensajes propios que ha recibido el servidor y dos en los que han leído todos los demás.
+
+- Buscador de mensajes en cada conversación (Ctrl+F) y en todas las salas, con descarga del historial anterior.
+
+- Las ediciones y reacciones hechas sin conexión salen al volver la red, como los mensajes.
+
+- Un enlace cuyo texto parece otra dirección avisa antes de abrirse.
+
+- Corregido: al retirar alguien una reacción aparecía un «Mensaje eliminado».
+
+- Corregido: los mensajes antiguos no cambiaban al editarlos o borrarlos otra persona hasta volver a abrir la sala.
+
 ## 0.3.0
 
 - Envío de imágenes y archivos, hasta diez por mensaje: con el clip, pegando o arrastrándolos a la ventana. Quedan preparados sobre el texto y no salen hasta pulsar «Enviar».

@@ -104,16 +104,24 @@ func TestSaltarPaginasVacias(t *testing.T) {
 }
 
 func TestEnlaceSeguro(t *testing.T) {
-	for _, bueno := range []string{"https://example.com/carta?x=1#y", "https://example.com:8443/a"} {
+	for _, bueno := range []string{"https://example.com/carta?x=1#y", "https://example.com:8443/a", "mailto:ana@example.com"} {
 		if s, err := EnlaceSeguro(bueno); err != nil || s != bueno {
 			t.Errorf("%s: %s %v", bueno, s, err)
 		}
 	}
 	for _, malo := range []string{"http://example.com", "file:///etc/passwd", "javascript:alert(1)", "https://", "https:///x",
-		"https://banco.example@otro.example/", "ms-settings:", "https://example.com\x00", ""} {
+		"https://banco.example@otro.example/", "ms-settings:", "https://example.com\x00", "",
+		"mailto:", "mailto:ana@example.com,bea@example.com", "mailto:ana@example.com bea"} {
 		if s, err := EnlaceSeguro(malo); err == nil {
 			t.Errorf("aceptó %q como %q", malo, s)
 		}
+	}
+}
+
+// Un enlace de correo no puede traer el asunto, el texto ni un adjunto puestos.
+func TestEnlaceDeCorreoSinAnadidos(t *testing.T) {
+	if s, err := EnlaceSeguro("mailto:ana@example.com?attach=/etc/passwd&body=x"); err != nil || s != "mailto:ana@example.com" {
+		t.Errorf("%q %v", s, err)
 	}
 }
 

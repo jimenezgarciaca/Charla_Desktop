@@ -12,6 +12,7 @@ for (const m of ["log", "info", "debug", "warn", "trace"]) console[m] = () => {}
 const base = `https://${process.env.CHARLA_PRUEBA_SERVIDOR}`;
 const clientes = {};
 const secretos = {};
+const iguales = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((k) => a[k] === b[k]);
 const espera = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function hasta(que, f, ms = 30000) {
@@ -168,6 +169,44 @@ const ordenes = {
     const e = r.getLiveTimeline().getEvents().find((x) => x.getContent()?.body === texto);
     await hasta("confirmación de lectura", () => r.hasUserReadEvent(lector, e.getId()));
     return {};
+  },
+  // Manda un contenido cualquiera en nombre de otro cliente.
+  async contenido({ usuario, sala, contenido }) {
+    return { evento: (await clientes[usuario].sendEvent(sala, EventType.RoomMessage, contenido)).event_id };
+  },
+  async reaccionar({ usuario, sala, evento, clave }) {
+    return { evento: (await clientes[usuario].sendEvent(sala, EventType.Reaction, { "m.relates_to": { rel_type: "m.annotation", event_id: evento, key: clave } })).event_id };
+  },
+  async borrar({ usuario, sala, evento }) {
+    await clientes[usuario].redactEvent(sala, evento);
+    return {};
+  },
+  async leer({ usuario, sala, evento }) {
+    const c = clientes[usuario];
+    const e = await hasta("mensaje que leer", () => c.getRoom(sala)?.findEventById(evento));
+    await c.sendReadReceipt(e);
+    return {};
+  },
+  // Cómo ve este cliente un mensaje: texto tras editar, cita, menciones y reacciones. Con
+  // "texto" o "reacciones" espera a que sea así.
+  async ver({ usuario, sala, evento, texto, reacciones }) {
+    const c = clientes[usuario], r = c.getRoom(sala);
+    const mirar = () => {
+      const e = r.findEventById(evento);
+      if (!e || e.isBeingDecrypted()) return null;
+      const m = e.getContent();
+      const rel = r.relations.getChildEventsForEvent(evento, "m.annotation", "m.reaction");
+      const cuenta = {};
+      for (const [k, v] of rel?.getSortedAnnotationsByKey() ?? []) if (v.size) cuenta[k] = v.size;
+      return {
+        texto: m.body, html: m.formatted_body ?? "", cita: e.replyEventId ?? "", editado: !!e.replacingEvent(),
+        menciones: m["m.mentions"]?.user_ids ?? [], reacciones: cuenta,
+      };
+    };
+    return await hasta(`${texto ?? JSON.stringify(reacciones)}; tiene ${JSON.stringify(mirar())}`, () => {
+      const v = mirar();
+      return v && (texto === undefined || v.texto === texto) && (reacciones === undefined || iguales(v.reacciones, reacciones)) && v;
+    }).catch((e) => { throw new Error(`${e.message} -> ${JSON.stringify(mirar())}`); });
   },
   async foto({ usuario, png, nombre }) {
     const c = clientes[usuario];

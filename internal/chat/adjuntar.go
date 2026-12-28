@@ -194,7 +194,7 @@ func (c *Client) EnviarAdjuntos(ctx context.Context, sala id.RoomID) ([]Mensaje,
 		for len(b.datos.Elementos) > 0 {
 			p := b.datos.Elementos[0]
 			var e *database.Event
-			e, err = h.SendMessage(h.Log.WithContext(ctx), sala, p.contenido, nil, func(txn string) { q.marcarNuevo(txn, true) })
+			e, err = h.SendMessage(h.Log.WithContext(ctx), sala, p.contenido, func(txn string) { q.marcarNuevo(txn, true) })
 			if err != nil {
 				c.log.Add("envío: " + err.Error())
 				err = traducir(err)

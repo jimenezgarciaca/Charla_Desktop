@@ -16,7 +16,9 @@ require (
 	github.com/zalando/go-keyring v0.2.9
 	go.mau.fi/util v0.11.1
 	golang.org/x/image v0.49.0
+	golang.org/x/net v0.62.0
 	golang.org/x/sys v0.51.0
+	golang.org/x/text v0.45.0
 	maunium.net/go/mautrix v0.33.1-0.20261117193934-bd74d7e5b1f0
 )
 
@@ -49,6 +51,4 @@ require (
 	github.com/wailsapp/go-webview2 v1.0.22 // indirect
 	golang.org/x/crypto v0.59.0 // indirect
 	golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4 // indirect
-	golang.org/x/net v0.62.0 // indirect
-	golang.org/x/text v0.45.0 // indirect
 )

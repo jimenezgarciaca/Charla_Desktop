@@ -208,12 +208,72 @@ func (a *App) Mensajes(sala string, antes int64, limite int) (*chat.Pagina, erro
 	return a.chat.Mensajes(ctx, id.RoomID(sala), antes, limite)
 }
 
-// Enviar manda un mensaje de texto.
-func (a *App) Enviar(sala, texto string) (*chat.Mensaje, error) {
+// Enviar envía un mensaje de texto, en respuesta a otro si respondeA no está vacío.
+func (a *App) Enviar(sala, texto, respondeA string, menciones []chat.Mencion) (*chat.Mensaje, error) {
 	ctx, fin := a.plazo(30 * time.Second)
 	defer fin()
-	return a.chat.Enviar(ctx, id.RoomID(sala), texto)
+	return a.chat.Enviar(ctx, id.RoomID(sala), texto, id.EventID(respondeA), menciones)
 }
+
+// Editar cambia el texto de un mensaje propio.
+func (a *App) Editar(sala, evento, texto string, menciones []chat.Mencion) (*chat.Mensaje, error) {
+	ctx, fin := a.plazo(30 * time.Second)
+	defer fin()
+	return a.chat.Editar(ctx, id.RoomID(sala), id.EventID(evento), texto, menciones)
+}
+
+// Reaccionar pone una reacción o retira la propia si ya estaba.
+func (a *App) Reaccionar(sala, evento, clave string) (*chat.Mensaje, error) {
+	ctx, fin := a.plazo(30 * time.Second)
+	defer fin()
+	return a.chat.Reaccionar(ctx, id.RoomID(sala), id.EventID(evento), clave)
+}
+
+// Releer devuelve los mensajes dados tal como están ahora.
+func (a *App) Releer(sala string, eventos []id.EventID) ([]chat.Mensaje, error) {
+	ctx, fin := a.plazo(30 * time.Second)
+	defer fin()
+	return a.chat.Releer(ctx, id.RoomID(sala), eventos)
+}
+
+// Cita pide al servidor un mensaje citado que no está en el equipo.
+func (a *App) Cita(sala, evento string) (*chat.Cita, error) {
+	ctx, fin := a.plazo(30 * time.Second)
+	defer fin()
+	return a.chat.Cita(ctx, id.RoomID(sala), id.EventID(evento))
+}
+
+// PrepararSala completa la lista de miembros de la sala que se abre.
+func (a *App) PrepararSala(sala string) { go a.chat.PrepararSala(id.RoomID(sala)) }
+
+// Sugerir devuelve los miembros que encajan con lo escrito tras la arroba.
+func (a *App) Sugerir(sala, consulta string) ([]chat.Miembro, error) {
+	ctx, fin := a.plazo(10 * time.Second)
+	defer fin()
+	return a.chat.Sugerir(ctx, id.RoomID(sala), consulta)
+}
+
+// Buscar busca mensajes en una sala, o en todas si sala está vacía.
+func (a *App) Buscar(consulta, sala string) ([]chat.Resultado, error) {
+	ctx, fin := a.plazo(30 * time.Second)
+	defer fin()
+	return a.chat.Buscar(ctx, consulta, id.RoomID(sala))
+}
+
+// Cobertura dice desde cuándo hay mensajes guardados de una sala.
+func (a *App) Cobertura(sala string) (chat.Cobertura, error) {
+	ctx, fin := a.plazo(10 * time.Second)
+	defer fin()
+	return a.chat.Cobertura(ctx, id.RoomID(sala))
+}
+
+// DescargarHistorial trae los mensajes anteriores de una sala para poder buscarlos.
+func (a *App) DescargarHistorial(sala string) error {
+	return a.chat.DescargarHistorial(id.RoomID(sala))
+}
+
+// DetenerHistorial para esa descarga.
+func (a *App) DetenerHistorial(sala string) { a.chat.DetenerHistorial(id.RoomID(sala)) }
 
 // ElegirAdjuntos pregunta qué ficheros enviar y los deja en la bandeja.
 func (a *App) ElegirAdjuntos() error {
@@ -274,7 +334,7 @@ func (a *App) Descartar(txn string) error {
 	return a.chat.Descartar(ctx, txn)
 }
 
-// AbrirEnlace abre una dirección https en el navegador del sistema.
+// AbrirEnlace abre una dirección en el navegador o en el correo del sistema.
 func (a *App) AbrirEnlace(direccion string) error {
 	u, err := chat.EnlaceSeguro(direccion)
 	if err != nil {
