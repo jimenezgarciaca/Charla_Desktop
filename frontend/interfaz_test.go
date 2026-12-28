@@ -1,6 +1,7 @@
-package main
+package frontend
 
 import (
+	"os"
 	"regexp"
 	"testing"
 )
@@ -8,11 +9,11 @@ import (
 // Un identificador repetido hace que app.js cambie el elemento que no es. Uno que falta la
 // deja sin arrancar.
 func TestIdentificadoresDeLaInterfaz(t *testing.T) {
-	pagina, err := assets.ReadFile("frontend/dist/index.html")
+	pagina, err := os.ReadFile("dist/index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
-	codigo, err := assets.ReadFile("frontend/dist/app.js")
+	codigo, err := os.ReadFile("dist/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
