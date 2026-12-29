@@ -39,9 +39,20 @@ const (
 	getEventByTransactionID = getEventBaseQuery + `WHERE transaction_id = $1`
 	getUnsentEvents         = getEventBaseQuery + `WHERE room_id = $1 AND substr(event_id, 1, 1) = '~' AND relation_type IS NOT 'm.replace' ORDER BY rowid`
 	// '~' encabeza los identificadores provisionales; así se usa el índice.
-	getAllUnsentEvents               = getEventBaseQuery + `WHERE event_id >= '~' ORDER BY rowid`
-	updateUnsentContentQuery         = `UPDATE event SET content = $2, decrypted = $3 WHERE rowid = $1 AND event_id >= '~'`
-	deleteUnsentEvent                = `DELETE FROM event WHERE transaction_id = $1 AND substr(event_id, 1, 1) = '~'`
+	getAllUnsentEvents       = getEventBaseQuery + `WHERE event_id >= '~' ORDER BY rowid`
+	updateUnsentContentQuery = `UPDATE event SET content = $2, decrypted = $3 WHERE rowid = $1 AND event_id >= '~'`
+	deleteUnsentEvent        = `DELETE FROM event WHERE transaction_id = $1 AND substr(event_id, 1, 1) = '~'`
+	// Al borrar una edición sin enviar, el mensaje vuelve a la anterior, si la había.
+	forgetUnsentEdit = `
+		UPDATE event SET last_edit_rowid = (
+			SELECT edit.rowid FROM event edit
+			WHERE edit.room_id = event.room_id AND edit.relates_to = event.event_id
+			  AND edit.relation_type = 'm.replace' AND edit.sender = event.sender
+			  AND edit.redacted_by IS NULL AND edit.rowid <> event.last_edit_rowid
+			ORDER BY edit.timestamp DESC LIMIT 1
+		)
+		WHERE last_edit_rowid = (SELECT rowid FROM event WHERE transaction_id = $1 AND substr(event_id, 1, 1) = '~')
+	`
 	getFailedEventsByMegolmSessionID = getEventBaseQuery + `
 		WHERE room_id = $1 AND megolm_session_id = $2 AND decryption_error IS NOT NULL
 	`
@@ -161,7 +172,17 @@ func (eq *EventQuery) UpdateUnsentContent(ctx context.Context, evt *Event) error
 
 // DeleteUnsent borra un mensaje que no ha llegado al servidor. Uno enviado no se toca.
 func (eq *EventQuery) DeleteUnsent(ctx context.Context, txnID string) error {
-	return eq.Exec(ctx, deleteUnsentEvent, txnID)
+	return eq.GetDB().DoTxn(ctx, nil, func(ctx context.Context) error {
+		if err := eq.Exec(ctx, forgetUnsentEdit, txnID); err != nil {
+			return err
+		}
+		return eq.Exec(ctx, deleteUnsentEvent, txnID)
+	})
+}
+
+// SetLastEdit hace que la última edición de un mensaje sea la dada, sin mirar la hora.
+func (eq *EventQuery) SetLastEdit(ctx context.Context, target, edit EventRowID) error {
+	return eq.Exec(ctx, `UPDATE event SET last_edit_rowid = $2 WHERE rowid = $1`, target, edit)
 }
 
 func (eq *EventQuery) GetByRowID(ctx context.Context, rowID EventRowID) (*Event, error) {

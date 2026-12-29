@@ -21,6 +21,12 @@
     <symbol id="i-clip" viewBox="0 0 24 24"><path d="M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.8 17a1.6 1.6 0 0 1-2.3-2.3l7.3-7.2"/></symbol>
     <symbol id="i-subir" viewBox="0 0 24 24"><path d="M12 16V5M7 9.5L12 4.5l5 5M5 19h14"/></symbol>
     <symbol id="i-alerta" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v0"/></symbol>
+    <symbol id="i-responder" viewBox="0 0 24 24"><path d="M9 6l-5 5 5 5M4 11h9a7 7 0 0 1 7 7"/></symbol>
+    <symbol id="i-editar" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/></symbol>
+    <symbol id="i-cara" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0M9 9.5v0M15 9.5v0"/></symbol>
+    <symbol id="i-mas" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-enviado" viewBox="0 0 18 12"><path d="M4 6.5l3.5 3.5L14 2.5"/></symbol>
+    <symbol id="i-leido" viewBox="0 0 18 12"><path d="M1 6.5L4.500 10l6.500-7.500M8 10l6.500-7.500"/></symbol>
     <symbol id="i-salir" viewBox="0 0 24 24"><path d="M14 4h5v16h-5M10 8l-4 4 4 4M6 12h9"/></symbol>
   </svg>
 
@@ -72,17 +78,20 @@
       </header>
       <label id="buscador">
         <svg><use href="#i-buscar"/></svg>
-        <input id="buscar" type="text" placeholder="Buscar salas" aria-label="Buscar salas" spellcheck="false" autocomplete="off">
+        <input id="buscar" type="text" placeholder="Buscar salas y mensajes" aria-label="Buscar salas y mensajes" spellcheck="false" autocomplete="off">
         <button class="icono" type="button" id="borrar-busqueda" aria-label="Borrar la búsqueda" hidden><svg><use href="#i-cerrar"/></svg></button>
       </label>
       <nav id="salas" aria-label="Salas"></nav>
     </aside>
     <section>
       <header id="c-cabecera" hidden>
-        <h2 id="c-nombre"></h2>
-        <p id="c-detalle"><svg><use id="c-candado" href="#i-candado"/></svg><span id="c-texto"></span></p>
+        <div>
+          <h2 id="c-nombre"></h2>
+          <p id="c-detalle"><svg><use id="c-candado" href="#i-candado"/></svg><span id="c-texto"></span></p>
+        </div>
+        <button class="icono" type="button" id="b-abrir" aria-label="Buscar en la conversación" title="Buscar en la conversación (Ctrl+F)"><svg><use href="#i-buscar"/></svg></button>
       </header>
-      <div id="sinred" role="status" hidden><svg><use href="#i-sinred"/></svg><span>Sin conexión. Los mensajes guardados se pueden leer.</span></div>
+      <div id="sinred" role="status" hidden><svg><use href="#i-sinred"/></svg><span id="sr-texto"></span></div>
       <div id="barra" hidden></div>
       <div id="zona">
         <div id="mensajes" tabindex="0"><div id="columna"></div></div>
@@ -91,17 +100,43 @@
       </div>
       <form id="redactar" hidden>
         <div id="escribir">
+          <div id="sugerencias" role="listbox" aria-label="Personas de la sala" hidden></div>
+          <div id="contexto" hidden>
+            <svg><use id="x-icono" href="#i-responder"/></svg>
+            <div><p id="x-titulo"></p><p id="x-texto"></p></div>
+            <button class="icono" type="button" id="x-cerrar" aria-label="Cancelar" title="Cancelar (Esc)"><svg><use href="#i-cerrar"/></svg></button>
+          </div>
           <p id="b-fallo" role="alert" hidden><svg><use href="#i-alerta"/></svg><span></span></p>
           <div id="bandeja" role="group" aria-label="Adjuntos" hidden></div>
           <div class="campo-texto">
             <button class="icono" type="button" id="adjuntar" aria-label="Adjuntar"><svg><use href="#i-clip"/></svg></button>
             <textarea id="texto" rows="1" placeholder="Mensaje" aria-label="Mensaje"></textarea>
+            <button class="icono" type="button" id="cara" aria-label="Emojis" title="Emojis"><svg><use href="#i-cara"/></svg></button>
           </div>
         </div>
         <button class="enviar" type="submit" aria-label="Enviar"><svg><use href="#i-enviar"/></svg></button>
       </form>
+      <div id="panel" role="search" hidden>
+        <div class="q-campo">
+          <label>
+            <svg><use href="#i-buscar"/></svg>
+            <input id="q-buscar" type="text" placeholder="Buscar en la conversación" aria-label="Buscar en la conversación" spellcheck="false" autocomplete="off">
+          </label>
+          <button class="icono" type="button" id="q-cerrar" aria-label="Cerrar la búsqueda" title="Cerrar (Esc)"><svg><use href="#i-cerrar"/></svg></button>
+        </div>
+        <p id="q-cuenta" role="status"></p>
+        <div id="q-lista"></div>
+        <div id="q-cobertura"><p></p><button class="plano" type="button"></button></div>
+      </div>
       <div id="soltar" hidden><svg><use href="#i-subir"/></svg><p></p><p>No se envía hasta que pulses Enviar</p></div>
     </section>
+  </div>
+
+  <div id="menu-mensaje" class="flotante" role="menu" hidden></div>
+  <div id="emojis" class="flotante" role="dialog" aria-label="Emojis" hidden>
+    <input id="e-buscar" type="text" placeholder="Buscar emojis" aria-label="Buscar emojis" spellcheck="false" autocomplete="off">
+    <nav id="e-grupos" aria-label="Grupos"></nav>
+    <div id="e-lista"></div>
   </div>
 
   <dialog id="dialogo">

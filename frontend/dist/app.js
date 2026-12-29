@@ -18,6 +18,11 @@ const s = {
   cargando: false,
   turno: 0,          // cambia al abrir otra sala: descarta respuestas atrasadas
   leidos: new Map(), // último mensaje confirmado de cada sala
+  leido: 0,          // posición hasta la que han leído todos los demás, o 0
+  responde: null,    // mensaje al que se responde
+  edita: null,       // mensaje que se está editando
+  borrador: null,    // lo que había escrito al empezar a editar
+  menciones: [],     // personas elegidas con la arroba
 };
 
 function el(tag, clase, texto) {
@@ -167,9 +172,9 @@ function pintarEstado(e) {
   $("b-aviso").textContent = e.aviso;
   $("v-sinclaves").hidden = !e.sinClaves;
   $("m-usuario").textContent = e.usuario;
-  $("sinred").hidden = e.conexion !== "error";
   if (e.conexion !== conexion) {
     conexion = e.conexion;
+    pintarConexion();
     if (s.sala) {
       if (conexion === "conectada") recuperar();
       novedades(); // los mensajes sin enviar cambian de estado con la conexión
@@ -187,6 +192,7 @@ function pintarEstado(e) {
     $("salas").replaceChildren();
     $("buscar").value = "";
     $("borrar-busqueda").hidden = true;
+    buscarMensajes();
     olvidarFotos();
   }
   if (fase === "inicio") $("i-servidor").focus();
@@ -282,6 +288,38 @@ async function refrescarSalas() {
   }
 }
 
+// Buscar mensajes en todas las salas, debajo de las salas que coinciden.
+let hallados = [], relojBusca = null, vezBusca = 0;
+function buscarMensajes() {
+  clearTimeout(relojBusca);
+  const esta = ++vezBusca, texto = $("buscar").value.trim();
+  if (texto.length < 2) { hallados = []; return; }
+  relojBusca = setTimeout(async () => {
+    try {
+      const r = await api.Buscar(texto, "");
+      if (esta !== vezBusca) return;
+      hallados = r;
+      pintarSalas();
+    } catch (e) {
+      if (esta === vezBusca) nota(error(e));
+    }
+  }, 250);
+}
+function filaHallada(r, conSala) {
+  const b = el("button", "hallado"), linea = el("span", "linea"), trozo = el("span", "trozo", r.antes);
+  b.type = "button";
+  linea.append(el("span", "quien", conSala ? `${r.nombre} · ${r.autor}` : r.autor), el("span", "hora", horaSala(r.hora)));
+  trozo.append(el("mark", "", r.marca), r.despues);
+  b.append(linea, trozo);
+  b.onclick = async () => {
+    const sala = s.salas.find((x) => x.id === r.sala);
+    if (!sala) return;
+    await abrirSala(sala);
+    if (s.sala?.id === r.sala) irA(r.evento);
+  };
+  return b;
+}
+
 const plano = (t) => t.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 function pintarSalas() {
@@ -308,6 +346,7 @@ function pintarSalas() {
     return b;
   });
   if (!nodos.length) nodos.push(el("p", "", busca ? "Ninguna sala con ese nombre" : "Cargando salas…"));
+  if (busca && hallados.length) nodos.push(el("h2", "apartado", "Mensajes"), ...hallados.map((r) => filaHallada(r, true)));
   $("salas").replaceChildren(...nodos);
   if (enfocada) nodos.find((n) => n.dataset.id === enfocada)?.focus();
   const r = s.sala && s.salas.find((x) => x.id === s.sala.id);
@@ -316,18 +355,20 @@ function pintarSalas() {
 
 $("buscar").addEventListener("input", () => {
   $("borrar-busqueda").hidden = !$("buscar").value;
+  buscarMensajes();
   pintarSalas();
 });
 function borrarBusqueda() {
   $("buscar").value = "";
   $("borrar-busqueda").hidden = true;
+  buscarMensajes();
   pintarSalas();
   $("buscar").focus();
 }
 $("borrar-busqueda").onclick = borrarBusqueda;
 $("buscar").addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") borrarBusqueda();
-  if (ev.key === "Enter") $("salas").querySelector(".sala")?.click();
+  if (ev.key === "Enter") $("salas").querySelector(".sala, .hallado")?.click();
 });
 
 // --- Conversación
@@ -336,6 +377,25 @@ const caja = $("mensajes"), columna = $("columna");
 const cercaDelFinal = () => caja.scrollHeight - caja.scrollTop - caja.clientHeight < 48;
 const leyendo = () => s.sala && document.hasFocus() && cercaDelFinal();
 function alFinal() { caja.scrollTop = caja.scrollHeight; $("bajar").hidden = true; }
+
+// Ejecuta un cambio en la conversación sin mover lo que se está leyendo.
+function sinMover(f) {
+  const pegado = cercaDelFinal(), arriba = caja.getBoundingClientRect().top;
+  const ancla = pegado ? null : s.mensajes.find((m) => nodos.get(m)?.getBoundingClientRect().bottom > arriba);
+  const antes = ancla && nodos.get(ancla).getBoundingClientRect().top;
+  const r = f();
+  if (pegado) alFinal();
+  else if (ancla && nodos.get(ancla)) caja.scrollTop += nodos.get(ancla).getBoundingClientRect().top - antes;
+  return r;
+}
+
+function pintarBarra() { $("barra").hidden = !(s.sala && (s.cargando || conexion === "")); }
+function pintarConexion() {
+  $("sinred").hidden = conexion !== "error";
+  const n = s.mensajes.filter((m) => m.propio && m.estado !== "enviado").length;
+  $("sr-texto").textContent = "Sin conexión con el servidor. Reintentando…" + (n ? ` · ${n} ${n === 1 ? "mensaje" : "mensajes"} sin enviar` : "");
+  pintarBarra();
+}
 
 function pintarCabecera() {
   const r = s.sala;
@@ -346,8 +406,14 @@ function pintarCabecera() {
 
 function cerrarSala() {
   s.turno++;
-  Object.assign(s, { sala: null, mensajes: [], siguiente: 0, hayMas: false, cortado: false, cargando: false });
-  for (const i of ["c-cabecera", "redactar", "bajar", "barra"]) $(i).hidden = true;
+  Object.assign(s, { sala: null, mensajes: [], siguiente: 0, hayMas: false, cortado: false, cargando: false, leido: 0 });
+  quitarContexto();
+  s.menciones = [];
+  sugerir();
+  cerrarFlotantes();
+  cerrarPanel();
+  pintarConexion();
+  for (const i of ["c-cabecera", "redactar", "bajar"]) $(i).hidden = true;
   $("vacio").hidden = false;
   $("texto").value = "";
   if (adjuntos.elementos.length || adjuntos.preparando || adjuntos.error) api.VaciarBandeja();
@@ -359,7 +425,8 @@ function cerrarSala() {
 
 async function abrirSala(r) {
   if (s.sala?.id === r.id) return;
-  const borrador = $("texto").value.trim() || adjuntos.elementos.length || adjuntos.preparando;
+  const escrito = $("texto").value.trim();
+  const borrador = escrito && escrito !== s.edita?.texto || adjuntos.elementos.length || adjuntos.preparando;
   if (borrador && !await dialogo("Hay un mensaje sin enviar", "Si cambias de sala se pierde lo que has escrito o adjuntado.", { si: "Cambiar de sala", no: "Seguir aquí" })) return;
   cerrarSala();
   s.sala = r;
@@ -369,6 +436,7 @@ async function abrirSala(r) {
   viendo();
   ajustar();
   pintarSalas();
+  api.PrepararSala(r.id);
   await anteriores(50);
   alFinal();
   marcarLeido();
@@ -398,8 +466,44 @@ for (const tipo of ["click", "auxclick"]) {
     const a = ev.target.closest?.("a");
     if (!a) return;
     ev.preventDefault();
-    if (ev.button < 2) api.AbrirEnlace(a.textContent).catch((e) => nota(error(e)));
+    if (ev.button < 2) abrirEnlace(a);
   });
+}
+
+// Un texto que parece una dirección y lleva a otra se avisa antes de abrir.
+async function abrirEnlace(a) {
+  const url = a.dataset.url ?? a.textContent;
+  try {
+    const visto = a.textContent.trim().match(/^(?:https?:\/\/)?((?:[\w-]+\.)+[a-z]{2,})(?=[/:?#]|$)/i)?.[1];
+    if (visto && url.startsWith("https:") && new URL(url).hostname !== new URL("https://" + visto).hostname
+      && !await dialogo("El enlace lleva a otra dirección", `Se lee «${a.textContent.trim().slice(0, 200)}», pero abre ${url}`, { si: "Abrir" })) return;
+    await api.AbrirEnlace(url);
+  } catch (e) {
+    nota(error(e));
+  }
+}
+
+const ETIQUETAS = {
+  negrita: "strong", cursiva: "em", tachado: "s", subrayado: "u", codigo: "code", bloque: "pre", cita: "blockquote",
+  lista: "ul", numerada: "ol", elemento: "li", parrafo: "div", titulo: "div", salto: "br", enlace: "a", mencion: "span",
+};
+// Crea los elementos de un mensaje con formato a partir de lo que ha interpretado Go.
+function conFormato(lista, literal) {
+  const f = document.createDocumentFragment();
+  for (const x of lista) {
+    if (!x.t) { f.append(literal ? x.x : conEnlaces(x.x ?? "")); continue; }
+    const n = el(ETIQUETAS[x.t] ?? "span", ["parrafo", "titulo"].includes(x.t) ? x.t : "");
+    if (x.t === "enlace") {
+      n.dataset.url = n.title = x.u;
+      n.href = x.u;
+    } else if (x.t === "mencion") {
+      n.className = "mencion" + (x.m ? " mia" : "");
+      n.title = x.u;
+    }
+    n.append(conFormato(x.n ?? [], literal || ["enlace", "mencion", "codigo", "bloque"].includes(x.t)));
+    f.append(n);
+  }
+  return f;
 }
 
 const mismoDia = (a, b) => new Date(a.hora).toDateString() === new Date(b.hora).toDateString();
@@ -522,6 +626,7 @@ function adjunto(m) {
 
 // Al volver la conexión se pide de nuevo lo que falló: imágenes e historial.
 function recuperar() {
+  citasPerdidas.clear();
   const pegado = cercaDelFinal(), abajo = caja.scrollHeight - caja.scrollTop;
   for (const m of s.mensajes) {
     if (m.sinVista !== "red") continue;
@@ -580,12 +685,82 @@ $("v-imagen").onclick = (ev) => {
 };
 $("v-hoja").onclick = (ev) => { if (ev.target === $("v-hoja")) $("visor").close(); };
 
+// Una marca cuando está en el servidor y dos cuando lo han leído todos los demás.
+const esLeido = (m) => s.leido !== 0 && m.fila !== 0 && m.fila <= s.leido;
+function pintarLeidos() {
+  for (const m of s.mensajes) if (m.propio) nodos.get(m)?.classList.toggle("leido", esLeido(m));
+}
+
+function pie(m, clase) {
+  const n = el("span", clase), subiendo = m.estado === "enviando" && m.adjunto;
+  const edita = m.edicionTxn !== "";
+  if (m.estado === "error") n.textContent = edita ? "Edición sin enviar" : "Sin enviar";
+  else if (m.estado === "pendiente") n.textContent = edita ? "Edición pendiente de enviar" : "Pendiente de enviar";
+  else {
+    n.textContent = (m.editado ? "editado · " : "") + fHora.format(m.hora)
+      + (m.estado !== "enviando" ? "" : subiendo && subidas.has(m.txn) ? ` · enviando ${subidas.get(m.txn)} %` : " · enviando");
+    if (m.propio && m.estado === "enviado" && m.clase !== "eliminado") {
+      for (const [id, c, t] of [["#i-enviado", "una", "Enviado"], ["#i-leido", "dos", "Leído"]]) {
+        const i = icono(id);
+        i.setAttribute("class", "marca-envio " + c);
+        i.setAttribute("role", "img");
+        i.setAttribute("aria-label", t);
+        n.append(i);
+      }
+    }
+  }
+  return n;
+}
+
+// Mensaje citado. Si no está en el equipo se pide cuando va a verse.
+const citasPerdidas = new Set();
+function cita(m) {
+  const q = m.cita, perdida = citasPerdidas.has(q.id);
+  const b = el("button", "cita"), t = el("span", "", q.falta ? (perdida ? "Mensaje no disponible" : "Cargando…") : q.texto);
+  b.type = "button";
+  b.title = "Ir al mensaje citado";
+  if (!q.falta) b.append(el("b", "", q.propio ? "Tú" : q.autor));
+  b.append(t);
+  b.onclick = () => irA(q.id);
+  if (q.falta && !perdida) {
+    const turno = s.turno, sala = s.sala.id;
+    alAcercarse.set(b, async () => {
+      let r = null;
+      try { r = await api.Cita(sala, q.id); } catch { citasPerdidas.add(q.id); }
+      if (turno !== s.turno) return;
+      if (r) m.cita = r;
+      sinMover(() => repintar(m));
+    });
+    vigia.observe(b);
+  }
+  return b;
+}
+
+function pastillas(m) {
+  const n = el("div", "reacciones");
+  for (const r of m.reacciones) {
+    const b = el("button", "reaccion" + (r.mia ? " mia" : ""));
+    b.type = "button";
+    const mas = r.cuenta - r.quienes.length;
+    b.title = r.quienes.join(", ") + (mas > 0 ? ` y ${mas} más` : "");
+    b.setAttribute("aria-label", `${r.texto} ${r.cuenta}${r.mia ? ", incluida la tuya" : ""}`);
+    b.setAttribute("aria-pressed", String(r.mia));
+    b.append(el("span", "", r.texto), el("span", "", r.cuenta));
+    b.onclick = () => reaccionar(m, r.clave);
+    n.append(b);
+  }
+  return n;
+}
+
+const mensajeDe = new WeakMap(); // de cada fila, su mensaje
 function burbuja(m, primero) {
   const fallido = m.estado === "error", espera = m.estado === "pendiente";
   const subiendo = m.estado === "enviando" && m.adjunto;
-  const fila = el("div", ["fila", m.clase, m.propio && "propio", primero && "primero", fallido && "fallido", espera && "espera", subiendo && "subiendo", m.estado === "enviando" && "enviando", m.editado && "editado", m.adjunto && !m.texto && "sinpie"].filter(Boolean).join(" "));
+  const fila = el("div", ["fila", m.clase, m.propio && "propio", primero && "primero", fallido && "fallido", espera && "espera", subiendo && "subiendo", m.propio && esLeido(m) && "leido", m.adjunto && !m.texto && "sinpie"].filter(Boolean).join(" "));
+  mensajeDe.set(fila, m);
   if (!m.propio) fila.append(primero ? avatar({ nombre: m.autor, color: m.color, url: m.avatar, chico: true }) : el("span", "hueco"));
-  if ((fallido || espera || subiendo) && m.txn) {
+  const txn = m.edicionTxn || m.txn; // una edición se descarta o se reintenta sin tocar el mensaje
+  if ((fallido || espera || subiendo) && txn) {
     const accion = (nombre, f) => {
       const b = el("button", "accion", nombre);
       b.type = "button";
@@ -594,32 +769,43 @@ function burbuja(m, primero) {
     };
     fila.append(
       accion("Descartar", async () => {
-        try { await api.Descartar(m.txn); quitar(m); refrescarSalas(); } catch (e) { nota(error(e)); novedades(); }
+        try {
+          await api.Descartar(txn);
+          if (m.edicionTxn) await releer([m.id]); else quitar(m);
+          refrescarSalas();
+          pintarConexion();
+        } catch (e) { nota(error(e)); novedades(); }
       }));
     if (fallido) {
       fila.append(accion("Reintentar", async () => {
         m.estado = "enviando";
         repintar(m);
-        try { await api.Reintentar(m.txn); } catch (e) { m.estado = "error"; repintar(m); nota(error(e)); }
+        try { await api.Reintentar(txn); } catch (e) { m.estado = "error"; repintar(m); nota(error(e)); }
       }));
     }
   }
-  const b = el("div", "burbuja");
+  const bloque = el("div", "bloque"), b = el("div", "burbuja");
   if (!m.propio && primero) {
     const a = el("span", "autor", m.autor);
     a.title = m.autorID; // dos personas pueden usar el mismo nombre
     b.append(a);
   }
+  if (m.cita) b.append(cita(m));
   if (m.adjunto) {
     const a = adjunto(m);
     b.append(a);
     if (subiendo) (a.classList.contains("doc") ? a : b).append(progreso(m));
   }
-  const cuerpo = el("span", "cuerpo");
-  cuerpo.append(m.clase === "texto" || m.adjunto ? conEnlaces(m.texto) : m.texto);
-  const pie = fallido ? "Sin enviar" : espera ? "Pendiente de enviar" : (m.editado ? "editado · " : "") + fHora.format(m.hora) + (m.estado === "enviando" ? (subiendo && subidas.has(m.txn) ? ` · enviando ${subidas.get(m.txn)} %` : " · enviando") : "");
-  b.append(cuerpo, el("span", "pie", pie));
-  fila.append(b);
+  const cuerpo = el("div", "cuerpo" + (m.formato ? " con-formato" : ""));
+  cuerpo.append(m.formato ? conFormato(m.formato) : m.clase === "texto" || m.adjunto ? conEnlaces(m.texto) : m.texto);
+  const hueco = pie(m, "hueco-pie");
+  hueco.setAttribute("aria-hidden", "true");
+  const ultimo = cuerpo.lastChild;
+  (ultimo?.className === "parrafo" ? ultimo : cuerpo).append(hueco);
+  b.append(cuerpo, pie(m, "pie"));
+  bloque.append(b);
+  if (m.reacciones?.length) bloque.append(pastillas(m));
+  fila.append(bloque);
   return fila;
 }
 
@@ -662,29 +848,69 @@ async function anteriores(limite) {
   if (s.cargando || !s.sala) return;
   const turno = s.turno;
   s.cargando = true;
-  $("barra").hidden = false;
+  pintarBarra();
   try {
     const p = await api.Mensajes(s.sala.id, s.siguiente, limite);
     if (turno !== s.turno) return;
-    s.siguiente = p.siguiente;
-    s.hayMas = p.hayMas;
-    const vistos = new Set(s.mensajes.map(clave));
-    const nuevos = p.mensajes.filter((m) => !vistos.has(clave(m)));
-    // Se conserva la posición: lo que se estaba leyendo no se mueve.
-    const abajo = caja.scrollHeight - caja.scrollTop;
-    const primero = s.mensajes[0];
-    if (primero && nuevos.length && mismoDia(nuevos.at(-1), primero)) columna.firstElementChild.remove(); // su separador de día
-    columna.prepend(tramo(nuevos, null));
-    s.mensajes = nuevos.concat(s.mensajes);
-    if (primero && nuevos.length) repintar(primero);
-    caja.scrollTop = caja.scrollHeight - abajo;
+    anteponer(p);
   } catch (e) {
     if (turno === s.turno) { s.hayMas = false; s.cortado = true; nota(error(e)); }
   } finally {
-    if (turno === s.turno) { s.cargando = false; $("barra").hidden = true; }
+    if (turno === s.turno) { s.cargando = false; pintarBarra(); }
   }
 }
 
+function anteponer(p) {
+  s.siguiente = p.siguiente;
+  s.hayMas = p.hayMas;
+  s.leido = p.leido;
+  const vistos = new Set(s.mensajes.map(clave));
+  const nuevos = p.mensajes.filter((m) => !vistos.has(clave(m)));
+  // Se conserva la posición: lo que se estaba leyendo no se mueve.
+  const abajo = caja.scrollHeight - caja.scrollTop;
+  const primero = s.mensajes[0];
+  if (primero && nuevos.length && mismoDia(nuevos.at(-1), primero)) columna.firstElementChild.remove(); // su separador de día
+  columna.prepend(tramo(nuevos, null));
+  s.mensajes = nuevos.concat(s.mensajes);
+  if (primero && nuevos.length) repintar(primero);
+  pintarLeidos();
+  caja.scrollTop = caja.scrollHeight - abajo;
+}
+
+// Lleva a un mensaje. Si no está en la ventana, carga el historial hasta él.
+const MAX_SALTO = 5000;
+async function irA(id) {
+  const turno = s.turno, estan = () => s.mensajes.find((x) => x.id === id);
+  if (!estan() && s.hayMas) {
+    while (s.cargando && turno === s.turno) await new Promise((ok) => setTimeout(ok, 50));
+    if (turno !== s.turno) return;
+    s.cargando = true;
+    pintarBarra();
+    try {
+      let desde = s.siguiente, junto = [], p;
+      do {
+        p = await api.Mensajes(s.sala.id, desde, 200);
+        if (turno !== s.turno) return;
+        junto = p.mensajes.concat(junto);
+        desde = p.siguiente;
+      } while (p.hayMas && junto.length < MAX_SALTO && !p.mensajes.some((x) => x.id === id));
+      anteponer({ ...p, mensajes: junto }); // de una vez: pintar cada tramo es más lento
+    } catch (e) {
+      if (turno === s.turno) nota(error(e));
+      return;
+    } finally {
+      if (turno === s.turno) { s.cargando = false; pintarBarra(); }
+    }
+  }
+  const m = estan();
+  if (!m) { nota(s.hayMas ? "El mensaje es demasiado antiguo para llegar hasta él" : "El mensaje no está en el historial"); return; }
+  const n = nodos.get(m);
+  n.scrollIntoView({ block: "center" });
+  n.classList.add("resaltado");
+  setTimeout(() => nodos.get(m)?.classList.remove("resaltado"), 2500);
+}
+
+const huella = (m) => JSON.stringify([m.texto, m.clase, m.estado, m.editado, m.id, m.autor, m.avatar, m.edicionTxn, m.formato, m.cita, m.reacciones]);
 function unir(lista) {
   const hay = new Map();
   for (const m of s.mensajes) { hay.set(clave(m), m); hay.set(m.id, m); }
@@ -692,7 +918,12 @@ function unir(lista) {
   for (const m of lista) {
     const viejo = hay.get(clave(m)) ?? hay.get(m.id);
     if (!viejo) { nuevos.push(m); continue; }
-    if (["texto", "clase", "estado", "editado", "id", "autor", "avatar"].some((k) => viejo[k] !== m[k])) {
+    m.fila ||= viejo.fila;
+    // Una cita ya pedida al servidor no se pierde con una respuesta anterior a ella.
+    if (m.cita?.falta && viejo.cita && !viejo.cita.falta) m.cita = viejo.cita;
+    if (huella(viejo) === huella(m)) {
+      viejo.fila = m.fila; // cambia si se rehace el historial
+    } else {
       // Al llegar al servidor cambia de identificador, pero la imagen es la misma.
       if (viejo.adjunto && viejo.id !== m.id) conservarImagen(rutaImagen(viejo), rutaImagen(m));
       Object.assign(viejo, m);
@@ -712,14 +943,19 @@ async function novedades() {
     let p = await api.Mensajes(s.sala.id, 0, 50);
     if (turno !== s.turno) return;
     const pegado = cercaDelFinal();
-    const nuevos = unir(p.mensajes);
-    if (nuevos.length) {
-      columna.append(tramo(nuevos, s.mensajes.at(-1)));
-      s.mensajes.push(...nuevos);
-      if (!s.siguiente) s.siguiente = p.siguiente;
-    }
-    if (pegado) alFinal();
-    else if (nuevos.length) $("bajar").hidden = false;
+    s.leido = p.leido;
+    const nuevos = sinMover(() => {
+      const nuevos = unir(p.mensajes);
+      if (nuevos.length) {
+        columna.append(tramo(nuevos, s.mensajes.at(-1)));
+        s.mensajes.push(...nuevos);
+        if (!s.siguiente) s.siguiente = p.siguiente;
+      }
+      return nuevos;
+    });
+    pintarLeidos();
+    pintarConexion();
+    if (!pegado && nuevos.length) $("bajar").hidden = false;
     marcarLeido();
     // Los que seguían ilegibles más arriba se miran también, por si ya hay clave.
     const ilegible = s.mensajes.find((m) => m.clase === "ilegible");
@@ -735,6 +971,22 @@ async function novedades() {
   } finally {
     uniendo = false;
     if (unirOtra) { unirOtra = false; if (s.sala) novedades(); }
+  }
+}
+
+// Vuelve a leer mensajes que han cambiado, estén donde estén, y los que los citan.
+async function releer(ids) {
+  if (!ids?.length || !s.sala) return;
+  const que = new Set(ids), turno = s.turno;
+  const lista = s.mensajes.filter((m) => que.has(m.id) || m.cita && que.has(m.cita.id)).map((m) => m.id);
+  if (!lista.length) return;
+  try {
+    const r = await api.Releer(s.sala.id, lista);
+    if (turno !== s.turno) return;
+    sinMover(() => unir(r));
+    pintarConexion();
+  } catch (e) {
+    if (turno === s.turno) nota(error(e));
   }
 }
 
@@ -783,8 +1035,11 @@ function ajustar() {
   t.style.height = "48px";
   t.style.height = Math.min(Math.max(t.scrollHeight, 48), 174) + "px";
 }
-$("texto").addEventListener("input", () => { ajustar(); $("b-fallo").hidden = true; });
+$("texto").addEventListener("input", () => { ajustar(); sugerir(); $("b-fallo").hidden = true; });
+$("texto").addEventListener("click", () => sugerir());
 $("texto").addEventListener("keydown", (ev) => {
+  if (teclaSugerencia(ev)) return;
+  if (ev.key === "Escape" && !ev.isComposing) { cancelarContexto(); return; }
   // isComposing: una tilde o un carácter a medio escribir no envía el mensaje.
   if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
     ev.preventDefault();
@@ -794,20 +1049,409 @@ $("texto").addEventListener("keydown", (ev) => {
 $("redactar").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const texto = $("texto").value, hayAdjuntos = adjuntos.elementos.length > 0;
+  if (s.edita) { guardarEdicion(); return; }
   if (!s.sala || !texto.trim() && !hayAdjuntos) return;
   if (adjuntos.preparando) { nota("Espera a que se preparen los archivos"); return; }
-  const turno = s.turno, sala = s.sala.id;
+  const turno = s.turno, sala = s.sala.id, responde = texto.trim() ? s.responde : null, menciones = s.menciones;
   $("texto").value = "";
+  if (texto.trim()) { quitarContexto(); s.menciones = []; }
+  sugerir();
   ajustar();
   try {
     // El texto va detrás, como un mensaje aparte: así se lee en cualquier cliente.
     if (hayAdjuntos) pintarEnviados(turno, await api.EnviarAdjuntos(sala));
-    if (texto.trim()) pintarEnviados(turno, [await api.Enviar(sala, texto)]);
+    if (texto.trim()) pintarEnviados(turno, [await api.Enviar(sala, texto, responde?.id ?? "", menciones)]);
   } catch (e) {
-    if (turno === s.turno && !$("texto").value) { $("texto").value = texto; ajustar(); }
+    if (turno === s.turno && !$("texto").value && !s.edita) {
+      $("texto").value = texto;
+      s.menciones = menciones;
+      if (responde) responder(responde);
+      ajustar();
+    }
     nota(error(e));
   }
 });
+
+// --- Responder y editar
+
+const CORTOS = { imagen: "Imagen: ", archivo: "Archivo: " };
+const resumen = (m) => m.texto || (CORTOS[m.clase] ?? "") + (m.adjunto?.nombre ?? "");
+const actuable = (m) => m && m.id.startsWith("$") && m.clase !== "eliminado" && m.clase !== "ilegible";
+const editable = (m) => actuable(m) && m.propio && m.clase === "texto";
+
+function ponerContexto(icono, titulo, texto) {
+  const pegado = cercaDelFinal();
+  $("x-icono").setAttribute("href", icono);
+  $("x-titulo").textContent = titulo;
+  $("x-texto").textContent = texto;
+  $("contexto").hidden = false;
+  if (pegado) alFinal();
+  $("texto").focus();
+}
+function quitarContexto() {
+  s.responde = s.edita = s.borrador = null;
+  $("contexto").hidden = true;
+}
+function responder(m) {
+  if (s.edita) cancelarContexto();
+  s.responde = m;
+  ponerContexto("#i-responder", `Respondiendo a ${m.propio ? "ti" : m.autor}`, resumen(m));
+}
+
+// Personas mencionadas en un mensaje con formato, para no perderlas al editarlo.
+function mencionesDe(lista) {
+  const texto = (n) => (n.x ?? "") + (n.n ?? []).map(texto).join("");
+  return (lista ?? []).flatMap((n) => n.t === "mencion" ? [{ nombre: texto(n), usuario: n.u }] : mencionesDe(n.n));
+}
+function editar(m) {
+  const antes = s.edita ? s.borrador : { texto: $("texto").value, menciones: s.menciones, responde: s.responde };
+  s.responde = null;
+  s.edita = m;
+  s.borrador = antes;
+  s.menciones = mencionesDe(m.formato);
+  $("texto").value = m.texto;
+  ponerContexto("#i-editar", "Editando mensaje", m.texto);
+  $("texto").setSelectionRange(m.texto.length, m.texto.length);
+  sugerir();
+  ajustar();
+}
+// Al dejar de editar vuelve lo que se estaba escribiendo.
+function cancelarContexto() {
+  const b = s.borrador;
+  quitarContexto();
+  if (b) {
+    $("texto").value = b.texto;
+    s.menciones = b.menciones;
+    if (b.responde) responder(b.responde);
+    ajustar();
+  }
+  sugerir();
+}
+$("x-cerrar").onclick = () => { cancelarContexto(); $("texto").focus(); };
+
+async function guardarEdicion() {
+  const m = s.edita, texto = $("texto").value, menciones = s.menciones, turno = s.turno;
+  if (!texto.trim()) return;
+  cancelarContexto();
+  if (texto.trim() === m.texto) return;
+  try {
+    const r = await api.Editar(s.sala.id, m.id, texto, menciones);
+    if (turno !== s.turno) return;
+    sinMover(() => unir([r]));
+    pintarConexion();
+    refrescarSalas();
+  } catch (e) {
+    nota(error(e));
+    if (turno !== s.turno || s.edita) return;
+    editar(m);
+    $("texto").value = texto;
+    s.menciones = menciones;
+    ajustar();
+  }
+}
+
+// --- Menciones
+
+let sugeridos = [], marcado = 0, arroba = -1, vezSugiere = 0;
+function pintarSugerencias() {
+  $("sugerencias").hidden = !sugeridos.length;
+  $("sugerencias").replaceChildren(...sugeridos.map((p, i) => {
+    const b = el("button"), datos = el("span", "datos");
+    b.type = "button";
+    b.setAttribute("role", "option");
+    b.setAttribute("aria-selected", String(i === marcado));
+    datos.append(el("span", "nombre", p.nombre), el("span", "usuario", p.usuario));
+    b.append(avatar({ nombre: p.nombre, color: p.color, url: p.avatar, chico: true }), datos);
+    b.onmousedown = (ev) => ev.preventDefault(); // el campo no pierde el cursor
+    b.onclick = () => elegirMencion(p);
+    return b;
+  }));
+}
+// Si el cursor está justo detrás de «@algo», propone a quién mencionar.
+async function sugerir() {
+  const t = $("texto"), esta = ++vezSugiere;
+  const m = s.sala && t.selectionStart === t.selectionEnd && t.value.slice(0, t.selectionStart).match(/(?:^|\s)@([^\s@]{0,40})$/);
+  let r = [];
+  if (m) {
+    arroba = t.selectionStart - m[1].length - 1;
+    try { r = await api.Sugerir(s.sala.id, m[1]); } catch { /* sin propuestas */ }
+    if (esta !== vezSugiere) return;
+  }
+  if (!r.length && !sugeridos.length) return;
+  sugeridos = r;
+  marcado = 0;
+  pintarSugerencias();
+}
+function elegirMencion(p) {
+  const t = $("texto");
+  t.focus();
+  t.setSelectionRange(arroba, t.selectionStart);
+  document.execCommand("insertText", false, p.nombre + " "); // se puede deshacer
+  s.menciones.push({ nombre: p.nombre, usuario: p.usuario });
+  sugerir();
+}
+function teclaSugerencia(ev) {
+  if (!sugeridos.length || ev.isComposing) return false;
+  if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+    marcado = (marcado + (ev.key === "ArrowDown" ? 1 : sugeridos.length - 1)) % sugeridos.length;
+    pintarSugerencias();
+  } else if (ev.key === "Enter" && !ev.shiftKey || ev.key === "Tab") {
+    elegirMencion(sugeridos[marcado]);
+  } else if (ev.key === "Escape") {
+    vezSugiere++;
+    sugeridos = [];
+    pintarSugerencias();
+  } else {
+    return false;
+  }
+  ev.preventDefault();
+  return true;
+}
+
+// --- Reaccionar
+
+const RAPIDAS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+const pelada = (t) => t.replaceAll("\uFE0F", "");
+async function reaccionar(m, clave) {
+  const turno = s.turno;
+  try {
+    const r = await api.Reaccionar(s.sala.id, m.id, clave);
+    if (turno === s.turno) sinMover(() => unir([r]));
+  } catch (e) {
+    nota(error(e));
+  }
+}
+
+// --- Botones al pasar el ratón y menú con el botón derecho
+
+function boton(id, nombre, f) {
+  const b = el("button");
+  b.type = "button";
+  b.title = nombre;
+  b.setAttribute("aria-label", nombre);
+  b.append(icono(id));
+  b.onclick = f;
+  return b;
+}
+const acciones = el("div");
+acciones.id = "acciones";
+let sobre = null; // mensaje que tiene los botones
+const bEditar = boton("#i-editar", "Editar", () => editar(sobre));
+acciones.append(
+  boton("#i-cara", "Reaccionar", (ev) => {
+    const m = sobre, r = ev.currentTarget.getBoundingClientRect();
+    abrirEmojis(r.left, r.bottom + 4, (e) => { cerrarFlotantes(); reaccionar(m, e); });
+  }),
+  boton("#i-responder", "Responder", () => responder(sobre)),
+  bEditar);
+function ponerAcciones(ev) {
+  const fila = ev.target.closest?.(".fila"), m = fila && mensajeDe.get(fila);
+  if (!actuable(m)) { acciones.remove(); return; }
+  if (sobre === m && acciones.parentNode?.parentNode === fila) return;
+  sobre = m;
+  bEditar.hidden = !editable(m);
+  fila.querySelector(".bloque").append(acciones);
+}
+columna.addEventListener("pointerover", ponerAcciones);
+columna.addEventListener("focusin", ponerAcciones);
+caja.addEventListener("pointerleave", () => acciones.remove());
+
+function cerrarFlotantes() { $("menu-mensaje").hidden = $("emojis").hidden = true; }
+function flotar(n, x, y) {
+  cerrarFlotantes();
+  n.hidden = false;
+  const r = n.getBoundingClientRect();
+  n.style.left = Math.max(8, Math.min(x, innerWidth - r.width - 8)) + "px";
+  n.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + "px";
+}
+document.addEventListener("pointerdown", (ev) => {
+  if (!ev.target.closest?.(".flotante")) cerrarFlotantes();
+});
+for (const id of ["menu-mensaje", "emojis"]) {
+  $(id).addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") { cerrarFlotantes(); $("texto").focus(); }
+  });
+}
+caja.addEventListener("scroll", cerrarFlotantes, { passive: true });
+
+columna.addEventListener("contextmenu", (ev) => {
+  const fila = ev.target.closest(".fila"), m = fila && mensajeDe.get(fila);
+  // Con texto seleccionado se deja el menú del sistema, que permite copiar.
+  if (!actuable(m) || !getSelection().isCollapsed) return;
+  ev.preventDefault();
+  const menu = $("menu-mensaje"), rapidas = el("div", "rapidas"), x = ev.clientX, y = ev.clientY;
+  for (const e of RAPIDAS) {
+    const mia = m.reacciones?.some((r) => r.mia && pelada(r.clave) === pelada(e));
+    const b = el("button", mia ? "mia" : "", e);
+    b.type = "button";
+    b.setAttribute("aria-label", (mia ? "Quitar reacción " : "Reaccionar con ") + e);
+    b.onclick = () => { cerrarFlotantes(); reaccionar(m, e); };
+    rapidas.append(b);
+  }
+  rapidas.append(boton("#i-mas", "Más emojis", () => abrirEmojis(x, y, (e) => { cerrarFlotantes(); reaccionar(m, e); })));
+  const opcion = (id, nombre, f) => {
+    const b = el("button");
+    b.type = "button";
+    b.setAttribute("role", "menuitem");
+    b.append(icono(id), nombre);
+    b.onclick = () => { cerrarFlotantes(); f(m); };
+    return b;
+  };
+  menu.replaceChildren(rapidas, opcion("#i-responder", "Responder", responder), ...(editable(m) ? [opcion("#i-editar", "Editar", editar)] : []));
+  flotar(menu, x, y);
+  menu.querySelector("[role=menuitem]").focus({ preventScroll: true });
+});
+$("menu-mensaje").addEventListener("keydown", (ev) => {
+  const paso = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[ev.key];
+  if (!paso) return;
+  ev.preventDefault();
+  const b = [...$("menu-mensaje").querySelectorAll("button")];
+  b[(b.indexOf(document.activeElement) + paso + b.length) % b.length].focus();
+});
+
+// --- Selector de emojis. Los datos se cargan la primera vez que se abre.
+
+let gruposEmoji = null, alElegir = null;
+async function abrirEmojis(x, y, f) {
+  try {
+    gruposEmoji ??= await (await fetch("emojis.json")).json();
+  } catch {
+    nota("No se han podido cargar los emojis");
+    return;
+  }
+  alElegir = f;
+  if (!$("e-grupos").childElementCount) {
+    $("e-grupos").append(...gruposEmoji.map((g, i) => {
+      const b = el("button", "", g.emojis[0][0]);
+      b.type = "button";
+      b.title = g.nombre;
+      b.setAttribute("aria-label", g.nombre);
+      b.onclick = () => {
+        if ($("e-buscar").value) { $("e-buscar").value = ""; pintarEmojis(); }
+        const n = $("e-lista").children[i];
+        $("e-lista").scrollTop = n.offsetTop;
+      };
+      return b;
+    }));
+  }
+  if ($("e-buscar").value || !$("e-lista").childElementCount) {
+    $("e-buscar").value = "";
+    pintarEmojis();
+  }
+  flotar($("emojis"), x, y);
+  $("e-lista").scrollTop = 0;
+  $("e-buscar").focus();
+}
+function pintarEmojis() {
+  const busca = plano($("e-buscar").value.trim()).split(/\s+/).filter(Boolean);
+  const grupos = gruposEmoji.map((g) => ({ nombre: g.nombre, emojis: busca.length ? g.emojis.filter((e) => busca.every((p) => e[2].includes(p))) : g.emojis })).filter((g) => g.emojis.length);
+  $("e-lista").replaceChildren(...grupos.map((g) => {
+    const n = el("div", "grupo"), r = el("div", "rejilla");
+    n.style.containIntrinsicSize = `auto ${28 + Math.ceil(g.emojis.length / 8) * 40}px`;
+    for (const [e, nombre] of g.emojis) {
+      const b = el("button", "", e);
+      b.type = "button";
+      b.title = nombre;
+      b.dataset.emoji = e;
+      r.append(b);
+    }
+    n.append(el("h3", "", g.nombre), r);
+    return n;
+  }));
+  if (!grupos.length) $("e-lista").append(el("p", "", "Ningún emoji con ese nombre"));
+}
+$("e-buscar").addEventListener("input", pintarEmojis);
+$("e-buscar").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter") { ev.preventDefault(); $("e-lista").querySelector("button")?.click(); }
+});
+$("e-lista").addEventListener("click", (ev) => {
+  const e = ev.target.closest("button")?.dataset.emoji;
+  if (e) alElegir(e);
+});
+$("cara").onclick = () => {
+  const r = $("cara").getBoundingClientRect(), t = $("texto");
+  let ini = t.selectionStart, fin = t.selectionEnd;
+  abrirEmojis(r.right - 352, r.top - 368, (e) => {
+    // No se cierra: se pueden poner varios seguidos.
+    t.focus();
+    t.setSelectionRange(ini, fin);
+    document.execCommand("insertText", false, e);
+    ini = fin = t.selectionStart;
+  });
+};
+
+// --- Buscar en la conversación
+
+let relojPanel = null, vezPanel = 0;
+function cerrarPanel() {
+  $("panel").hidden = true;
+  $("panel").parentNode.classList.remove("con-panel");
+  $("q-buscar").value = "";
+  clearTimeout(relojPanel);
+  vezPanel++;
+}
+function abrirPanel() {
+  if (!s.sala || document.querySelector("dialog[open]")) return;
+  if ($("panel").hidden) {
+    const pegado = cercaDelFinal();
+    $("panel").hidden = false;
+    $("panel").parentNode.classList.add("con-panel");
+    if (pegado) alFinal();
+    buscarAqui();
+    api.Cobertura(s.sala.id).then(pintarCobertura, () => {});
+  }
+  $("q-buscar").focus();
+  $("q-buscar").select();
+}
+$("b-abrir").onclick = () => { if ($("panel").hidden) abrirPanel(); else cerrarPanel(); };
+$("q-cerrar").onclick = () => { cerrarPanel(); $("texto").focus(); };
+$("panel").addEventListener("keydown", (ev) => { if (ev.key === "Escape") { cerrarPanel(); $("texto").focus(); } });
+$("q-buscar").addEventListener("input", buscarAqui);
+$("q-buscar").addEventListener("keydown", (ev) => { if (ev.key === "Enter") $("q-lista").querySelector(".hallado")?.click(); });
+document.addEventListener("keydown", (ev) => {
+  if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === "f" && s.sala) { ev.preventDefault(); abrirPanel(); }
+});
+function buscarAqui() {
+  clearTimeout(relojPanel);
+  const esta = ++vezPanel, texto = $("q-buscar").value.trim();
+  if (texto.length < 2) {
+    $("q-cuenta").textContent = "Escribe al menos dos letras";
+    $("q-lista").replaceChildren();
+    return;
+  }
+  relojPanel = setTimeout(async () => {
+    try {
+      const r = await api.Buscar(texto, s.sala.id);
+      if (esta !== vezPanel) return;
+      $("q-cuenta").textContent = !r.length ? "Sin resultados en esta sala" : r.length === 1 ? "1 resultado" : r.length >= 200 ? "Los 200 más recientes" : `${r.length} resultados`;
+      $("q-lista").replaceChildren(...r.map((x) => filaHallada(x, false)));
+    } catch (e) {
+      if (esta === vezPanel) $("q-cuenta").textContent = frase(error(e));
+    }
+  }, 250);
+}
+const fLarga = new Intl.DateTimeFormat("es", { day: "numeric", month: "short", year: "numeric" });
+let activa = false;
+function pintarCobertura(k) {
+  if (s.sala?.id !== k.sala) return;
+  const desde = k.desde ? fLarga.format(k.desde) : "", p = $("q-cobertura").querySelector("p"), b = $("q-cobertura").querySelector("button");
+  if (activa && !k.activa) buscarAqui(); // al terminar puede haber más resultados
+  activa = k.activa;
+  if (k.activa) p.textContent = `Descargando historial… ${k.mensajes} mensajes${desde ? `, hasta el ${desde}` : ""}`;
+  else if (k.error) p.textContent = `La descarga se ha interrumpido: ${k.error}.`;
+  else if (k.completa) p.textContent = `Historial completo guardado en este equipo${desde ? `, desde el ${desde}` : ""}.`;
+  else p.textContent = desde ? `Solo se busca en lo guardado en este equipo, desde el ${desde}.` : "Aún no hay mensajes de esta sala guardados.";
+  b.hidden = k.completa && !k.activa;
+  b.textContent = k.activa ? "Detener" : k.error ? "Continuar" : "Descargar historial anterior";
+  b.onclick = async () => {
+    try {
+      if (k.activa) { await api.DetenerHistorial(k.sala); return; }
+      await api.DescargarHistorial(k.sala);
+      pintarCobertura(await api.Cobertura(k.sala));
+    } catch (e) { nota(error(e)); }
+  };
+}
+window.runtime.EventsOn("historial", (k) => { if (!$("panel").hidden) pintarCobertura(k); });
 
 function pintarEnviados(turno, lista) {
   if (turno !== s.turno) return;
@@ -818,6 +1462,7 @@ function pintarEnviados(turno, lista) {
     s.mensajes.push(m);
   }
   alFinal();
+  pintarConexion();
 }
 
 // --- Adjuntar. La bandeja la lleva Go; aquí solo se dibuja.
@@ -931,7 +1576,7 @@ window.runtime.EventsOn("subida", (e) => {
   if (!barra) return;
   barra.setAttribute("aria-valuenow", String(e.parte));
   barra.firstElementChild.style.width = e.parte + "%";
-  n.querySelector(".pie").textContent = `${fHora.format(m.hora)} · enviando ${e.parte} %`;
+  for (const p of n.querySelectorAll(".pie, .hueco-pie")) p.textContent = `${fHora.format(m.hora)} · enviando ${e.parte} %`;
 });
 
 window.runtime.EventsOn("estado", pintarEstado);
@@ -945,11 +1590,21 @@ window.runtime.EventsOn("abrir", async (id) => { // aviso pulsado
 window.runtime.EventsOn("cambio", (c) => {
   if (fase !== "lista") return;
   refrescarSalas();
-  if (s.sala && c.salas.includes(s.sala.id)) novedades();
+  if (s.sala && c.salas.includes(s.sala.id)) {
+    novedades();
+    releer(c.tocados?.[s.sala.id]);
+    if (sugeridos.length) sugerir(); // puede haber llegado la lista de miembros
+  }
 });
 window.runtime.EventsOn("envio", (e) => {
   avisados.set(e.txn, e.estado);
   subidas.delete(e.txn);
+  if (e.evento) { // una edición o una reacción: cambia el mensaje al que afecta
+    if (s.sala?.id !== e.sala) return;
+    if (e.estado === "error" && !s.mensajes.some((x) => x.edicionTxn === e.txn)) nota("El servidor no ha aceptado la reacción");
+    releer([e.evento]);
+    return;
+  }
   const m = s.mensajes.find((x) => x.txn && x.txn === e.txn);
   if (!m) return;
   const estado = e.estado;
@@ -958,6 +1613,7 @@ window.runtime.EventsOn("envio", (e) => {
   m.estado = estado;
   repintar(m);
   if (pegado) alFinal();
+  pintarConexion();
 });
 api.Version().then((v) => { $("m-version").textContent = v; });
 api.Estado().then((e) => { if (e.fase) pintarEstado(e); });

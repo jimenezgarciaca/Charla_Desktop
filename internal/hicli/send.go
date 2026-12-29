@@ -13,6 +13,7 @@ import (
 	"fmt"
 
 	"github.com/rs/zerolog"
+	"github.com/tidwall/gjson"
 	"go.mau.fi/util/jsontime"
 	"go.mau.fi/util/ptr"
 	"maunium.net/go/mautrix"
@@ -32,31 +33,26 @@ func (h *HiClient) SendMessage(
 	ctx context.Context,
 	roomID id.RoomID,
 	content event.MessageEventContent,
-	relatesTo *event.RelatesTo,
 	antes func(txnID string),
 ) (*database.Event, error) {
 	if content.Mentions == nil {
 		content.Mentions = &event.Mentions{}
 	}
-	if relatesTo != nil {
-		if relatesTo.Type == event.RelReplace {
-			newContent := content
-			content = event.MessageEventContent{
-				// Texto para clientes que no entienden las ediciones (lo pide la especificación).
-				Body:       "* " + newContent.Body,
-				MsgType:    newContent.MsgType,
-				URL:        newContent.URL,
-				NewContent: &newContent,
-				RelatesTo:  relatesTo,
-			}
-			if newContent.File != nil {
-				content.URL = newContent.File.URL
-			}
-		} else {
-			content.RelatesTo = relatesTo
-		}
-	}
 	return h.send(ctx, roomID, event.EventMessage, &event.Content{Parsed: &content}, antes)
+}
+
+// SendEvent guarda como pendiente un evento que no es un mensaje: una reacción o su
+// retirada. Van sin cifrar también en una sala cifrada, como en los demás clientes.
+func (h *HiClient) SendEvent(ctx context.Context, roomID id.RoomID, evtType event.Type, content any, antes func(txnID string)) (*database.Event, error) {
+	if !plaintextType(evtType.Type) {
+		return nil, fmt.Errorf("unsupported event type %s", evtType.Type)
+	}
+	return h.send(ctx, roomID, evtType, &event.Content{Parsed: content}, antes)
+}
+
+// plaintextType indica los tipos que nunca se cifran.
+func plaintextType(t string) bool {
+	return t == event.EventReaction.Type || t == event.EventRedaction.Type
 }
 
 func (h *HiClient) MarkRead(ctx context.Context, roomID id.RoomID, eventID id.EventID, receiptType event.ReceiptType, threadID string) error {
@@ -135,7 +131,7 @@ func (h *HiClient) SendPending(ctx context.Context, dbEvt *database.Event) error
 	} else if room == nil {
 		return fmt.Errorf("unknown room")
 	}
-	if room.EncryptionEvent != nil && dbEvt.Decrypted == nil && dbEvt.Type != event.EventReaction.Type {
+	if room.EncryptionEvent != nil && dbEvt.Decrypted == nil && !plaintextType(dbEvt.Type) {
 		// Se escribió antes de que la sala se cifrara: enviarlo lo mandaría en claro.
 		return ErrRoomNowEncrypted
 	}
@@ -169,7 +165,7 @@ func (h *HiClient) send(
 		SendError:       SendErrorPending,
 		Reactions:       map[string]int{},
 	}
-	if room.EncryptionEvent != nil && evtType != event.EventReaction {
+	if room.EncryptionEvent != nil && !plaintextType(evtType.Type) {
 		dbEvt.Type = event.EventEncrypted.Type
 		dbEvt.DecryptedType = evtType.Type
 		dbEvt.Decrypted, err = json.Marshal(content)
@@ -221,10 +217,17 @@ func (h *HiClient) actuallySend(ctx context.Context, room *database.Room, dbEvt 
 			return fmt.Errorf("failed to save event after encryption: %w", err)
 		}
 	}
-	resp, err := h.Client.SendMessageEvent(ctx, room.ID, event.Type{Type: dbEvt.Type, Class: event.MessageEventType}, dbEvt.Content, mautrix.ReqSendEvent{
-		TransactionID: dbEvt.TransactionID,
-		DontEncrypt:   true,
-	})
+	var resp *mautrix.RespSendEvent
+	var err error
+	if dbEvt.Type == event.EventRedaction.Type {
+		// Los borrados tienen su propia dirección en el servidor.
+		resp, err = h.Client.RedactEvent(ctx, room.ID, id.EventID(gjson.GetBytes(dbEvt.Content, "redacts").Str), mautrix.ReqRedact{TxnID: dbEvt.TransactionID})
+	} else {
+		resp, err = h.Client.SendMessageEvent(ctx, room.ID, event.Type{Type: dbEvt.Type, Class: event.MessageEventType}, dbEvt.Content, mautrix.ReqSendEvent{
+			TransactionID: dbEvt.TransactionID,
+			DontEncrypt:   true,
+		})
+	}
 	if err != nil {
 		return fmt.Errorf("failed to send event: %w", err)
 	}
@@ -277,6 +280,18 @@ func (h *HiClient) SendToDevice(ctx context.Context, evtType event.Type, content
 		evtType = event.ToDeviceEncrypted
 	}
 	return h.Client.SendToDevice(ctx, evtType, content)
+}
+
+// LoadMembers pide la lista completa de miembros si no se tiene. Devuelve true si ha
+// habido que pedirla.
+func (h *HiClient) LoadMembers(ctx context.Context, roomID id.RoomID) (bool, error) {
+	h.encryptLock.Lock() // al repartir la clave de sala se pide lo mismo
+	defer h.encryptLock.Unlock()
+	room, err := h.DB.Room.Get(ctx, roomID)
+	if err != nil || room == nil || room.HasMemberList {
+		return false, err
+	}
+	return true, h.loadMembers(ctx, room)
 }
 
 func (h *HiClient) loadMembers(ctx context.Context, room *database.Room) error {

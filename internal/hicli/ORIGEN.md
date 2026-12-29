@@ -18,4 +18,8 @@ No se sigue al proyecto original. Cambios:
 
 - Conexiones: solo HTTP/1.1, y al cerrarlas se tira lo que no haya salido, para que un mensaje descartado no llegue después.
 
-- Ediciones: incluyen el texto alternativo que pide la especificación de Matrix.
+- Ediciones: las prepara quien llama. Se pueden descartar antes de enviarlas y no dependen de que la hora del equipo coincida con la del servidor.
+
+- Reacciones y su retirada: se guardan como pendientes, igual que los mensajes, y van sin cifrar como en los demás clientes.
+
+- La lista completa de miembros se puede pedir sin enviar nada.

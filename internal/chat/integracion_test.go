@@ -68,6 +68,12 @@ type respuesta struct {
 	Escudo       int
 	Verificado   bool
 	Nombres      []string
+	Evento       id.EventID
+	Texto, HTML  string
+	Cita         id.EventID
+	Editado      bool
+	Menciones    []id.UserID
+	Reacciones   map[string]int
 	Datos, Mini  []byte
 }
 
@@ -349,7 +355,7 @@ func TestContraElement(t *testing.T) {
 	mandar := func(sala id.RoomID, textos ...string) {
 		t.Helper()
 		for _, s := range textos {
-			if _, err := c.Enviar(ctx, sala, s); err != nil {
+			if _, err := c.Enviar(ctx, sala, s, "", nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -390,7 +396,7 @@ func TestContraElement(t *testing.T) {
 	// Un mensaje que el servidor rechaza no se repite solo.
 	h, _ := c.backend()
 	grande := strings.Repeat("x", 70_000)
-	e, err := h.SendMessage(h.Log.WithContext(ctx), abierta, event.MessageEventContent{MsgType: event.MsgText, Body: grande}, nil, nil)
+	e, err := h.SendMessage(h.Log.WithContext(ctx), abierta, event.MessageEventContent{MsgType: event.MsgText, Body: grande}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +416,7 @@ func TestContraElement(t *testing.T) {
 	// Enviar: lo leen nuestra otra sesión y la otra persona, y va cifrado.
 	enviar := func(sala id.RoomID, texto string) respuesta {
 		t.Helper()
-		m, err := c.Enviar(ctx, sala, texto)
+		m, err := c.Enviar(ctx, sala, texto, "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -435,7 +441,7 @@ func TestContraElement(t *testing.T) {
 	if r := enviar(abierta, "Hola a todos"); r.Cifrado {
 		t.Error("cifrado en una sala sin cifrar")
 	}
-	if _, err := c.Enviar(ctx, sala, " \n "); err == nil {
+	if _, err := c.Enviar(ctx, sala, " \n ", "", nil); err == nil {
 		t.Error("aceptó un mensaje vacío")
 	}
 
@@ -492,6 +498,10 @@ func TestContraElement(t *testing.T) {
 	if a := aviso(sala); a.Texto != "3 mensajes nuevos. Bea García: Junto 3" {
 		t.Errorf("aviso tras el corte: %+v", a)
 	}
+
+	probarConversacion(t, c, el, corte, sala, ana.Usuario, bea.Usuario)
+	probarConversacion(t, c, el, corte, abierta, ana.Usuario, bea.Usuario)
+	probarBusqueda(t, c, el, sala, abierta)
 
 	probarAdjuntos(t, c, el, sala)
 	probarAdjuntos(t, c, el, abierta)

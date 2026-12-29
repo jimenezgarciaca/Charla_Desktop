@@ -2,7 +2,7 @@
 
 Cliente de escritorio para [Matrix](https://matrix.org), sencillo y ligero, para Linux y Windows. Es el compañero de [Charla](https://github.com/jimenezgarciaca/Matrix-app) para Android.
 
-Envía y recibe texto cifrado de extremo a extremo, con verificación mediante la clave de recuperación, historial, fotos de perfil, marca de leído y buscador de salas. Envía y muestra imágenes, envía, abre y guarda archivos y avisa de los mensajes nuevos mientras está abierto. Todavía no responde ni edita mensajes.
+Envía y recibe texto cifrado de extremo a extremo, con verificación mediante la clave de recuperación, historial, fotos de perfil, marcas de leído y buscador de salas y mensajes. Responde, edita y reacciona, con menciones, formato básico y selector de emojis. Envía y muestra imágenes, envía, abre y guarda archivos y avisa de los mensajes nuevos mientras está abierto.
 
 ## Descarga
 
@@ -30,4 +30,4 @@ Go 1.26, un compilador de C y [Wails v2](https://wails.io), sin la CLI de Wails.
 
 Apache 2.0. Ver `LICENSE`.
 
-`internal/hicli` procede de [gomuks](https://github.com/gomuks/gomuks) y conserva su licencia MPL 2.0; los cambios están en `internal/hicli/ORIGEN.md`. El binario incluye [mautrix-go](https://github.com/mautrix/go) (MPL 2.0) y [SQLite3 Multiple Ciphers](https://github.com/utelle/SQLite3MultipleCiphers) (MIT).
+`internal/hicli` procede de [gomuks](https://github.com/gomuks/gomuks) y conserva su licencia MPL 2.0; los cambios están en `internal/hicli/ORIGEN.md`. El binario incluye [mautrix-go](https://github.com/mautrix/go) (MPL 2.0) y [SQLite3 Multiple Ciphers](https://github.com/utelle/SQLite3MultipleCiphers) (MIT). Los nombres de los emojis son de [emojibase](https://github.com/milesj/emojibase) (MIT).

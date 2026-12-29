@@ -15,10 +15,12 @@ import (
 	"go.mau.fi/util/dbutil"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/crypto/ssss"
+	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
 	"github.com/jimenezgarciaca/Charla_Desktop/internal/diag"
 	"github.com/jimenezgarciaca/Charla_Desktop/internal/hicli"
+	"github.com/jimenezgarciaca/Charla_Desktop/internal/hicli/database"
 	"github.com/jimenezgarciaca/Charla_Desktop/internal/hicli/jsoncmd"
 	"github.com/jimenezgarciaca/Charla_Desktop/internal/secret"
 	"github.com/jimenezgarciaca/Charla_Desktop/internal/store"
@@ -47,6 +49,9 @@ type Estado struct {
 // Cambio avisa a la interfaz de que una sala tiene novedades.
 type Cambio struct {
 	Salas []id.RoomID `json:"salas"`
+	// Tocados son mensajes anteriores que han cambiado: editados, borrados, con una reacción
+	// distinta o recién descifrados.
+	Tocados map[id.RoomID][]id.EventID `json:"tocados"`
 }
 
 // Client es la sesión. Todos sus métodos se pueden llamar a la vez.
@@ -79,8 +84,10 @@ type Client struct {
 	descargas   chan struct{}
 	soltarLuego *time.Timer
 
-	bandeja bandeja
-	limite  int64 // lo que admite el servidor por archivo; 0 si no se sabe
+	bandeja      bandeja
+	reaccionando sync.Mutex
+	historial    historial
+	limite       int64 // lo que admite el servidor por archivo; 0 si no se sabe
 }
 
 // New crea el cliente. avisar recibe "estado" (Estado) y "cambio" (Cambio).
@@ -245,6 +252,7 @@ func (c *Client) cerrar() {
 		pararCola()
 		q.fin.Wait()
 	}
+	c.historial.pararTodo()
 	c.VaciarBandeja()
 	if parar != nil {
 		parar()
@@ -406,9 +414,18 @@ func (c *Client) recibir(evt any) {
 			c.primeraCarga = time.Since(c.verificada)
 		}
 		c.mu.Unlock()
-		cambio := Cambio{Salas: make([]id.RoomID, 0, len(evt.Rooms))}
-		for sala := range evt.Rooms {
+		cambio := Cambio{Salas: make([]id.RoomID, 0, len(evt.Rooms)), Tocados: map[id.RoomID][]id.EventID{}}
+		for sala, r := range evt.Rooms {
 			cambio.Salas = append(cambio.Salas, sala)
+			nuevos := make(map[database.EventRowID]bool, len(r.Timeline))
+			for _, t := range r.Timeline {
+				nuevos[t.Event] = true
+			}
+			for _, e := range r.Events {
+				if e.StateKey == nil && !nuevos[e.RowID] {
+					cambio.Tocados[sala] = append(cambio.Tocados[sala], e.ID)
+				}
+			}
 		}
 		if len(cambio.Salas)+len(evt.LeftRooms) > 0 {
 			c.avisar("cambio", cambio)
@@ -417,7 +434,14 @@ func (c *Client) recibir(evt any) {
 			go c.avisarDe(h, evt.Rooms)
 		}
 	case *jsoncmd.EventsDecrypted:
-		c.avisar("cambio", Cambio{Salas: []id.RoomID{evt.RoomID}})
+		var ids []id.EventID
+		for _, e := range evt.Events {
+			ids = append(ids, e.ID)
+			if e.RelationType == event.RelReplace {
+				ids = append(ids, e.RelatesTo)
+			}
+		}
+		c.avisar("cambio", Cambio{Salas: []id.RoomID{evt.RoomID}, Tocados: map[id.RoomID][]id.EventID{evt.RoomID: ids}})
 	}
 }
 

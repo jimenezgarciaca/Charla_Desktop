@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -34,7 +33,7 @@ type Sala struct {
 	Vista    string    `json:"vista"`
 }
 
-// Mensaje es lo que se pinta en una burbuja. El texto nunca lleva formato.
+// Mensaje es lo que se pinta en una burbuja. Texto nunca lleva formato: va en Formato.
 type Mensaje struct {
 	ID      id.EventID `json:"id"`
 	Fila    int64      `json:"fila"` // posición en el historial; 0 si aún no ha vuelto del servidor
@@ -51,6 +50,11 @@ type Mensaje struct {
 	Adjunto *Adjunto   `json:"adjunto"` // en imagen y archivo; Texto es el pie
 	// Estado de los propios: enviado, enviando, pendiente o error.
 	Estado string `json:"estado"`
+	// EdicionTxn identifica la última edición si no ha llegado al servidor; Estado es el suyo.
+	EdicionTxn string     `json:"edicionTxn"`
+	Formato    []Nodo     `json:"formato"`
+	Cita       *Cita      `json:"cita"`
+	Reacciones []Reaccion `json:"reacciones"`
 }
 
 // Pagina es un tramo del historial, del más antiguo al más reciente.
@@ -58,6 +62,8 @@ type Pagina struct {
 	Mensajes  []Mensaje `json:"mensajes"`
 	Siguiente int64     `json:"siguiente"` // para pedir lo anterior
 	HayMas    bool      `json:"hayMas"`
+	// Leido es la posición hasta la que han leído todos los demás, o 0.
+	Leido int64 `json:"leido"`
 }
 
 // Salas devuelve las conversaciones, la más reciente primero.
@@ -140,7 +146,17 @@ func (c *Client) pagina(ctx context.Context, sala id.RoomID, antes int64, limite
 		return nil, err
 	}
 	limite = min(max(limite, 1), 200)
-	resp, err := h.Paginate(h.Log.WithContext(ctx), sala, database.TimelineRowID(antes), limite, false)
+	ctx = h.Log.WithContext(ctx)
+	resp, err := h.Paginate(ctx, sala, database.TimelineRowID(antes), limite, false)
+	// La descarga del historial completo pide al servidor lo mismo: se espera a que acabe.
+	for fin := time.Now().Add(20 * time.Second); errors.Is(err, hicli.ErrPaginationAlreadyInProgress) && time.Now().Before(fin); {
+		select {
+		case <-ctx.Done():
+			return nil, traducir(ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+		resp, err = h.Paginate(ctx, sala, database.TimelineRowID(antes), limite, false)
+	}
 	if err != nil {
 		c.log.Add("historial: " + err.Error())
 		return nil, traducir(err)
@@ -151,8 +167,8 @@ func (c *Client) pagina(ctx context.Context, sala id.RoomID, antes int64, limite
 			ediciones[e.RowID] = e
 		}
 	}
-	p := &Pagina{Mensajes: make([]Mensaje, 0, len(resp.Events)), Siguiente: antes, HayMas: resp.HasMore}
-	autores := map[id.UserID]persona{}
+	p := &Pagina{Siguiente: antes, HayMas: resp.HasMore, Leido: c.leidoHasta(ctx, h, sala)}
+	lista := make([]*database.Event, 0, len(resp.Events))
 	for i := len(resp.Events) - 1; i >= 0; i-- {
 		e := resp.Events[i]
 		if fila := int64(e.TimelineRowID); fila != 0 && (p.Siguiente == 0 || fila < p.Siguiente) {
@@ -161,9 +177,7 @@ func (c *Client) pagina(ctx context.Context, sala id.RoomID, antes int64, limite
 		if e.LastEditRowID != 0 {
 			e.LastEditRef = ediciones[e.LastEditRowID]
 		}
-		if m, ok := c.mensaje(ctx, h, e, autores); ok {
-			p.Mensajes = append(p.Mensajes, m)
-		}
+		lista = append(lista, e)
 	}
 	if antes == 0 {
 		// Los que no han llegado al servidor no están en el historial: van al final.
@@ -171,13 +185,33 @@ func (c *Client) pagina(ctx context.Context, sala id.RoomID, antes int64, limite
 		if err != nil {
 			c.log.Add("mensajes sin enviar: " + err.Error())
 		}
-		for _, e := range pendientes {
-			if m, ok := c.mensaje(ctx, h, e, autores); ok {
-				p.Mensajes = append(p.Mensajes, m)
-			}
+		lista = append(lista, pendientes...)
+	}
+	p.Mensajes = c.mensajes(ctx, h, sala, lista)
+	return p, nil
+}
+
+// mensajes convierte los eventos que se muestran y les añade las reacciones.
+func (c *Client) mensajes(ctx context.Context, h *hicli.HiClient, sala id.RoomID, lista []*database.Event) []Mensaje {
+	r := make([]Mensaje, 0, len(lista))
+	autores := map[id.UserID]persona{}
+	var ids []id.EventID
+	for _, e := range lista {
+		if m, ok := c.mensaje(ctx, h, e, autores); ok {
+			r = append(r, m)
+			ids = append(ids, m.ID)
 		}
 	}
-	return p, nil
+	reacciones, err := c.reacciones(ctx, h, sala, ids, autores)
+	if err != nil {
+		c.log.Add("reacciones: " + err.Error())
+	}
+	for i := range r {
+		if r[i].Clase != "eliminado" {
+			r[i].Reacciones = reacciones[r[i].ID]
+		}
+	}
+	return r
 }
 
 func (c *Client) mensaje(ctx context.Context, h *hicli.HiClient, e *database.Event, autores map[id.UserID]persona) (Mensaje, bool) {
@@ -213,18 +247,30 @@ func (c *Client) mensaje(ctx context.Context, h *hicli.HiClient, e *database.Eve
 	if strings.HasPrefix(e.ID.String(), "~") {
 		m.Fila = 0
 	}
+	if clase == "texto" {
+		if cont, ok := e.GetMautrixContent().Parsed.(*event.MessageEventContent); ok && cont.Format == event.FormatHTML {
+			m.Formato = formatoRecibido(cont.FormattedBody, h.Account.UserID)
+		}
+	}
+	if clase != "eliminado" && clase != "ilegible" {
+		m.Cita = c.cita(ctx, h, e, autores)
+	}
 	if m.Propio {
 		m.Estado = c.estadoEnvio(e)
+		if ed := e.LastEditRef; ed != nil && sinEnviar(ed) {
+			m.Estado, m.EdicionTxn = c.estadoEnvio(ed), ed.TransactionID
+		}
 	}
 	return m, true
 }
 
 // texto devuelve lo que se muestra de un evento y su clase ("" si no se muestra).
 func texto(e *database.Event) (string, string) {
-	if e.RedactedBy != "" {
+	tipo := e.GetType()
+	// Primero el tipo: una reacción retirada también es un evento borrado.
+	if e.RedactedBy != "" && (esMensaje(tipo) || tipo.Type == event.EventEncrypted.Type) {
 		return "Mensaje eliminado", "eliminado"
 	}
-	tipo := e.GetType()
 	if tipo.Type == event.EventEncrypted.Type {
 		return "No se puede descifrar este mensaje", "ilegible"
 	}
@@ -247,6 +293,9 @@ func texto(e *database.Event) (string, string) {
 		return "Imagen: " + nombre, "adjunto"
 	case contenido.MsgType == event.MsgFile, contenido.MsgType == event.MsgVideo, contenido.MsgType == event.MsgAudio:
 		return "Archivo: " + nombre, "adjunto"
+	}
+	if e.GetReplyTo() != "" { // cita que ponen al principio los clientes antiguos
+		return event.TrimReplyFallbackText(contenido.Body), "texto"
 	}
 	return contenido.Body, "texto"
 }
@@ -278,32 +327,6 @@ func indiceColor(s string) int {
 	f := fnv.New32a()
 	_, _ = f.Write([]byte(s))
 	return int(f.Sum32() % 6)
-}
-
-// Enviar manda un texto tal cual, sin interpretar órdenes ni formato. En una sala
-// cifrada va siempre cifrado.
-func (c *Client) Enviar(ctx context.Context, sala id.RoomID, txt string) (*Mensaje, error) {
-	h, err := c.backend()
-	if err != nil {
-		return nil, err
-	}
-	txt = strings.TrimSpace(strings.ReplaceAll(txt, "\r\n", "\n"))
-	if txt == "" {
-		return nil, errors.New("el mensaje está vacío")
-	} else if len(txt) > maxTexto {
-		return nil, fmt.Errorf("el mensaje es demasiado largo (%d caracteres)", utf8.RuneCountInString(txt))
-	}
-	q := c.laCola()
-	e, err := h.SendMessage(h.Log.WithContext(ctx), sala, event.MessageEventContent{MsgType: event.MsgText, Body: txt}, nil, func(txn string) {
-		q.marcarNuevo(txn, true)
-	})
-	if err != nil {
-		c.log.Add("envío: " + err.Error())
-		return nil, traducir(err)
-	}
-	m, _ := c.mensaje(ctx, h, e, map[id.UserID]persona{})
-	q.despertar()
-	return &m, nil
 }
 
 // MarcarLeido envía la confirmación de lectura hasta el mensaje dado.
