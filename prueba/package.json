@@ -4,6 +4,6 @@
   "description": "Cliente de contraste con la criptografía de Element, solo para la prueba de integración",
   "type": "module",
   "dependencies": {
-    "matrix-js-sdk": "45.3.0"
+    "matrix-js-sdk": "45.4.0"
   }
 }
